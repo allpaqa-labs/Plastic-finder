@@ -1,134 +1,192 @@
 # Plastic Finder (Beta)
 
 > [!NOTE]
-> **Beta Release (`v0.1.0-beta.1`)** — 本ツールは現在ベータ版です。今後のアップデートで CLI オプション、設定形式、レポート形式などが変更される場合があります。
+> **Beta Release (`v0.1.0-beta.1`)** — Plastic Finder is currently in beta. CLI flags, configuration options, and report formats may change in future releases.
 
-バグを探し、隔離した仮想マシン(VM)の中で再現し、再現できたものだけを「確定(Confirmed)」として報告する CLI ツールです(by Allpaqa Labs)。TypeScript / JavaScript、Python、Rust、Go のバグを再現して確定できます。ほかの言語のコードも静的に読んで候補を出しますが、実行による確定はできません。
+**AI finds bug candidates. Isolated VMs prove them.**
 
-## 準備
+Plastic Finder is a CLI bug-finding tool by **Allpaqa Labs**. Multi-agent LLMs systematically inspect your codebase under a strict cost budget, and every candidate bug is verified deterministically inside fresh, isolated [microsandbox](https://github.com/microsandbox/microsandbox) VMs. Only bugs that reproduce reliably—and pass a control check—are marked **Confirmed**.
 
-- Node.js 22.18 以降
-- Apple Silicon 搭載の Mac(ほかの環境では未確認)
-- 対応プロバイダー(DeepSeek / OpenAI / Anthropic / Google Gemini / OpenAI 互換サーバー)の API キー
+- **Execution-confirmed languages:** TypeScript / JavaScript, Python, Rust, Go
+- **Other languages:** Analyzed statically as unverified candidates (cannot be execution-confirmed)
+
+![Plastic Finder start screen](design/start-screen.png)
+
+---
+
+## How It Works
+
+1. **Plan & Explore:** A coordinator agent (`chief`) profiles the repository, divides it into risk-weighted work units, and dispatches parallel `hunter` agents within your dollar budget.
+2. **Independent Verification:** Each candidate bug is handed to a `verifier` agent that writes both a failing reproduction and a passing control case.
+3. **Deterministic Confirmation:** The LLM never decides whether a bug is confirmed. Plastic Finder's judge independently:
+   - Runs the repro **3 times** in fresh, isolated VMs and verifies identical failure output.
+   - Runs the **control** case with valid input in a fresh VM and confirms it passes.
+   - Traces both runs to verify they actually executed the same target code.
+
+---
+
+## Requirements
+
+- **Node.js** 22.18 or later
+- **Apple Silicon Mac** (other platforms are not yet tested)
+- An API key for a supported provider: **DeepSeek**, **OpenAI**, **Anthropic**, **Google Gemini**, or any **OpenAI-compatible** endpoint
+
+## Installation
 
 ```bash
+git clone https://github.com/allpaqa-labs/Plastic-finder.git
+cd Plastic-finder
 npm ci --ignore-scripts
 ```
 
-### プロバイダーと API キーの設定
+> The first scan downloads the base VM image (~2.5 GB). Scanning a Rust or Go repository for the first time also downloads the corresponding toolchain image (~300 MB each).
 
-端末で初めて `npm run plastic` を起動すると、プロバイダーと API キーの設定画面が開きます。後から変えるには、画面で `/setting` と打ち「Provider and API key」を選びます。
+---
 
-環境変数で指定することもできます。
+## Quick Start
 
-| 環境変数 | 内容 |
-|---|---|
-| `DEEPSEEK_API_KEY` | DeepSeek またはカスタム接続先の API キー(設定時は `credentials.json` より優先) |
-| `OPENAI_API_KEY` | OpenAI の API キー |
-| `ANTHROPIC_API_KEY` | Anthropic の API キー |
-| `GEMINI_API_KEY` | Google Gemini の API キー(`GOOGLE_GENERATIVE_AI_API_KEY` も可) |
-| `PLASTIC_HOME` | 調査結果の保存先(既定は `runs/`) |
-
-既定の接続先やモデルをファイルで指定したい場合は、カレントフォルダまたはリポジトリ直下に `plastic.config.json` を置けます。
-
-| キー | 内容 |
-|---|---|
-| `provider` | `deepseek` / `openai` / `anthropic` / `google` / `openai-compatible` |
-| `baseUrl` | 接続先 URL(`https` のみ。ローカルホストは `http` 可) |
-| `model` | モデル ID |
-| `prices` | 100 万トークンあたりの料金(ドル)。順にキャッシュ済み入力、入力、出力 |
-| `effort` | 思考の強さ(`low` / `medium` / `high`) |
-| `contextTokens` | モデルが扱えるコンテキスト長 |
-| `stream` | `false` で応答を一括受信。既定はストリーミング |
-| `roles` | `chief` / `mapper` / `hunter` / `verifier` ごとのモデル上書き設定 |
-
-- キーは `runs/credentials.json`(`PLASTIC_HOME` を変えていればその中)に `0600` 権限で保存します。画面やログには伏せ字と文字数だけを出します。
-- キーは入力したときの接続先(オリジン)にだけ送ります。`plastic.config.json` にはキーを書けません。
-- 優先順は、コマンドライン引数、画面で選んだプロバイダー、`plastic.config.json`、既定(DeepSeek `deepseek-flash`)です。
-- `--plain` やパイプでは対話設定を出さないため、事前に端末で設定するか環境変数を使ってください。
-
-初回の調査では VM イメージ(約 2.5 GB)を取得します。Rust や Go を含むプロジェクトを初めて調べるときは、その言語のイメージ(各約 300 MB)も取得します。
-
-## 使い方
+Launch the interactive terminal UI:
 
 ```bash
 npm run plastic
 ```
 
-開始画面が開きます。対象フォルダ(手入力またはドラッグ&ドロップ)や公開 GitHub リポジトリの URL、スキャン深度(`Quick` / `Standard` / `Deep`)、費用の上限を選んで調査を始められます。過去の調査もここから開けます。
+On first launch, a setup dialog prompts you to choose an AI provider and enter your API key. From the start screen, enter a local folder path (or drag and drop a folder), paste a public GitHub repository URL, choose a scan depth (`Quick`, `Standard`, or `Deep`), and set a budget cap.
 
-コマンドで直接実行することもできます。
+### Direct CLI Usage
 
 ```bash
+# Scan a local directory with a $1 budget
 npm run plastic -- scan ../my-app --budget 1
+
+# Run a deep scan with a $5 budget
 npm run plastic -- scan ../my-app --mode deep --budget 5
+
+# Scan a public GitHub repository (supports branches, tags, /tree/..., and /commit/...)
 npm run plastic -- scan https://github.com/owner/repo --budget 1
+
+# Resume an interrupted or stopped scan
 npm run plastic -- resume
+
+# Verify only the remaining unverified candidates from a previous scan
 npm run plastic -- verify --budget 0.5
+
+# Open the latest report in the terminal UI, or export as SARIF / Markdown / JSON / HTML
 npm run plastic -- report
 npm run plastic -- report --format sarif
+
+# List or remove past runs
 npm run plastic -- runs
 npm run plastic -- rm <run-id>
 ```
 
-### 主な機能とオプション
+Run `npm run plastic -- --help` for the full list of options and exit codes.
 
-- **スキャン深度 (`--mode quick|standard|deep`):** 既定は `standard` です。除外上限・読了率要件・思考の強さ・ターン上限が変わります(`--scan-mode` も同じ)。
-- **並列数 (`--parallel N`):** バグを探す担当者(hunter)と検証する担当者(verifier)の同時実行上限をそれぞれ 1〜16(既定 6)で指定します。費用の上限は人数に関係なく厳守します。
-- **再開 (`resume`):** 途中で止めた調査や強制終了で中断した調査を、完了済みの作業単位と候補を引き継いで続きから再開します。
-- **後から検証 (`verify`):** 予算不足や環境不足で未検証のまま残った候補を深刻度順に検証し、元の報告書へ反映します。`--id` や `--severity` で対象を絞れます。調査後にファイルが変わっていれば知らせたうえで現在のコードに対して検証します。
-- **出力形式 (`report --format md|json|sarif|html`):** 報告書は `runs/<run-id>/` に HTML / Markdown / JSON で保存されます。`--plain` を付けるかパイプに渡すと端末 UI を開かずテキスト出力します。すべてのオプションと終了コードは `--help` で確認できます。
+---
 
-### GitHub URL での調査
+## Key Options
 
-- `git` で最新コミットを 1 つだけ浅く取得し、`runs/<run-id>/source/` に保存します。
-- ブランチ、タグ、サブフォルダ(`/tree/...`)、コミット(`/commit/...`)の URL に対応しています(プルリクエストや単一ファイルの URL は対象外)。
-- 公開リポジトリのみ対応します。非公開リポジトリはローカルにクローンしてからフォルダを指定してください。
-- 取得時はローカルの Git 設定や認証情報を遮断し、サブモジュールと Git LFS は取得しません。1 GiB または 20 万ファイルを超えるリポジトリは拒否します。
+| Option | Description |
+|---|---|
+| `--budget USD` | Hard cost limit in USD (default: `1`) |
+| `--mode LEVEL` | Scan depth: `quick`, `standard` (default), or `deep` (`--scan-mode` also accepted) |
+| `--parallel N` | Max concurrent hunters and verifiers, separately (`1–16`, default: `6`) |
+| `--provider NAME` | `deepseek`, `openai`, `anthropic`, `google`, or `openai-compatible` |
+| `--base-url URL` | Custom API endpoint (`https` only; `http` allowed for localhost) |
+| `--model NAME` | Override the model ID |
+| `--prices HIT,MISS,OUT` | Price per 1M tokens in USD (cached input, uncached input, output) |
+| `--allow-internet` | Allow public internet access inside sandbox VMs for this run |
+| `--id c1,c2` | Verify specific candidate IDs only (`verify`) |
+| `--severity high,crit` | Verify candidates matching specific severities (`verify`) |
+| `--format FMT` | Report output format: `md`, `json`, `sarif`, or `html` (`runs`: `plain`, `json`) |
+| `--plain` | Plain text output without launching the full-screen UI (automatic when piped) |
+| `--yes` | Grant one-run consent to send code to the configured endpoint |
 
-### 端末 UI の操作
+---
 
-- **画面構成:** 通常時は最大 100 桁の中央 1 列で、進行状況・稼働中の担当者・Findings 一覧を表示します。候補・稼働中の担当者・上部の読了率(`40% read`)を選ぶと、幅 100 桁以上では右側に詳細パネル、100 桁未満ではモーダルダイアログが開きます。
-- **主なコマンド (`/` で補完、`?` でキー一覧):** `/stop`(一時停止)、`/resume`(再開)、`/verify`(追加検証)、`/filter`、`/group`、`/triage`、`/copy`、`/mouse`、`/setting`、`/runs`、`/new`、`/quit`
-- **一時停止と終了:** 調査中に `/stop` を打つと実行中の 1 手だけ終わらせて一時停止し、待機中は課金されません。予算を使い切ったときも「予算を足して続ける」「候補の検証だけする」「ここで終える」から選べます。何も選んでいない状態で `Esc` を 2 回押すと結果を残して停止、`Ctrl+C` を 2 回押すと停止して終了します。
-- **途中保存と復旧:** 調査中も途中結果を定期的に保存します。強制終了や電源断で止まった調査は次回起動時に `interrupted` として回収され、`resume` や `verify` で続きを実行できます。
+## Configuration & API Keys
 
-## 知っておくこと
+You can configure your provider and API key interactively via `/setting` → **Provider and API key**, or through environment variables:
 
-- **コードは設定したプロバイダーのサーバーに送信されます。** 接続先ごとに初回送信前の同意を求めます。機密コードに使う前に提供元の規約を確認してください。
-- `.env` や秘密鍵などのファイルはコピー時に除外しますが、ソースコード中に直接書かれた秘密情報は除外できません。
-- 「確定(Confirmed)」は、新しい VM で再現コードが 3 回連続して同じ失敗になり、正常入力の対照コードが成功し、かつ両方が同じ対象コードを実行したことをプログラムが確認したという意味です。仕様解釈の妥当性は報告書の根拠で確認してください。
-- 確定が 0 件でも、バグがないことの保証にはなりません。
-- Rust と Go は通信のない Linux VM 内で事前コンパイルします。OS 固有コードや追加システムライブラリが必要な領域などコンパイルできない範囲は確定できず、報告書に理由付きで記載します。
-- 自分が調査する権限のあるコードに対してのみ使用してください。
+| Variable | Description |
+|---|---|
+| `DEEPSEEK_API_KEY` | API key for DeepSeek or a custom endpoint (takes precedence over `credentials.json`) |
+| `OPENAI_API_KEY` | API key for OpenAI |
+| `ANTHROPIC_API_KEY` | API key for Anthropic |
+| `GEMINI_API_KEY` | API key for Google Gemini (`GOOGLE_GENERATIVE_AI_API_KEY` also supported) |
+| `PLASTIC_HOME` | Directory where runs and credentials are stored (default: `runs/`) |
 
-## テスト
+### `plastic.config.json` (Optional)
+
+Place a `plastic.config.json` file in your working directory or the `Plastic-finder` root to override default settings:
+
+| Key | Description |
+|---|---|
+| `provider` | Built-in provider name or `openai-compatible` |
+| `baseUrl` | Custom API endpoint URL |
+| `model` | Default model ID |
+| `prices` | Token pricing (`HIT,MISS,OUTPUT` in USD per 1M tokens) |
+| `effort` | Reasoning effort (`low`, `medium`, `high`) |
+| `contextTokens` | Model context window size |
+| `stream` | Set `false` to disable streaming responses |
+| `roles` | Per-role model overrides for `chief`, `mapper`, `hunter`, and `verifier` |
+
+- Saved keys are stored in `runs/credentials.json` with `0600` permissions, scoped strictly to the origin they were entered for, and redacted from UI output, logs, and reports. API keys cannot be placed in `plastic.config.json`.
+- Precedence order: CLI flags → UI-selected provider → `plastic.config.json` → default (`deepseek-flash`).
+
+---
+
+## Terminal UI
+
+- **Layout:** Centered single column (up to 100 columns) showing live agent activity and findings. Selecting a finding, active agent, or the read-coverage indicator (`40% read`) opens a detail side panel on wide terminals (`>=100` cols) or a modal dialog on narrow terminals.
+- **Slash Commands:** Press `/` to autocomplete commands (`/stop`, `/resume`, `/verify`, `/filter`, `/group`, `/triage`, `/copy`, `/mouse`, `/setting`, `/runs`, `/new`, `/quit`) and `?` for keyboard shortcuts.
+- **Pause & Budget Controls:** Run `/stop` to pause cleanly after in-flight steps finish (nothing is spent while paused). When the budget is reached, you can add funds, switch to verifying existing candidates only, or stop. Press `Esc` twice to stop while keeping results, or `Ctrl+C` twice to quit.
+- **Crash Recovery:** Progress is persisted periodically. Interrupted runs appear as `interrupted` on next launch and can be continued with `resume` or `verify`.
+- **Reports:** Every run writes `report.html`, `report.md`, and `report.json` under `runs/<run-id>/`.
+
+---
+
+## Scanning Public GitHub Repositories
+
+- Fetches a single shallow commit with `git` into `runs/<run-id>/source/`.
+- Supports repository roots, branches, tags, subdirectories (`/tree/...`), and commits (`/commit/...`). Pull request and single-file URLs are not supported.
+- Public repositories only (clone private repositories locally first).
+- Isolates local Git config, credentials, hooks, submodules, and Git LFS, and rejects repositories exceeding 1 GiB or 200,000 files.
+
+---
+
+## Security & Limitations
+
+- **Code upload:** Target source code is sent to your configured LLM provider. Plastic Finder asks for explicit consent per destination before sending code for the first time. Review your provider's data policy before scanning sensitive repositories.
+- **Secret exclusion:** Files such as `.env` and private keys are excluded automatically when staging the target, but secrets hardcoded inside source files cannot be filtered out.
+- **What "Confirmed" means:** Confirmation proves a deterministic failure vs. passing control on the same target code. Always review the report's rationale to judge whether the claimed specification matches your intent. Zero confirmed bugs does not guarantee the absence of bugs.
+- **Rust & Go builds:** Compiled languages are pre-built in offline Linux VMs before scanning. OS-specific code or crates requiring missing system libraries cannot be execution-confirmed and are listed in the report under `Cannot confirm`.
+- **Authorized use only:** Only scan codebases you have permission to inspect.
+
+---
+
+## Testing & Evaluation
 
 ```bash
-npm test
-npm run test:vm
+npm test            # Typecheck + unit tests
+npm run test:vm     # Microsandbox VM integration tests
+npm run test:live   # Live API smoke test ($0.05 cap)
 ```
 
-`npm run test:live` は設定した接続先へ実際にリクエストを送ります(上限 0.05 ドル)。
+Evaluate detection accuracy against the included benchmark fixtures ([HumanEvalPack](https://huggingface.co/datasets/bigcode/humanevalpack), MIT, plus local samples in `evals/samples/`):
 
-## 検出精度の評価
-
-正解の分かっている評価用プロジェクトを調査し、結果を採点できます。
-
-```sh
+```bash
 npm run plastic -- scan evals/humaneval/mixed/python --budget 0.5
 npm run plastic -- scan evals/humaneval/mixed/js --budget 0.5
 npm run eval:score
 ```
 
-- `evals/humaneval/mixed/` には言語ごとに 20 個の関数があり、半分にバグがあります([HumanEvalPack](https://huggingface.co/datasets/bigcode/humanevalpack)、MIT ライセンスより作成)。
-- `evals/samples/` は自作の小さなサンプルです。
-- 問題を選び直すときは `node evals/humaneval/build.ts` を実行します。
+---
 
-## UI デザインについて
+## Acknowledgments
 
-画面の構成・見た目・設定・ダイアログ・コマンド補完 UI は [OpenCode](https://github.com/anomalyco/opencode) (MIT) をベースにしています。本ツールは開発元とは無関係です。
+The terminal UI layout, visual styling, dialogs, settings menu, and slash-command autocomplete are based on [OpenCode](https://github.com/anomalyco/opencode) (MIT). Plastic Finder is not affiliated with OpenCode.
 
-## ライセンス
+## License
 
 [Apache License 2.0](LICENSE) — Copyright 2026 Allpaqa Labs
