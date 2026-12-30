@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Plastic">
+  <defs>
+    <radialGradient id="plastic-symbol-small" gradientUnits="userSpaceOnUse" cx="64" cy="64" r="65">
+      <stop offset="0" stop-color="#195d02"/>
+      <stop offset="0.2" stop-color="#287610"/>
+      <stop offset="0.42" stop-color="#37901a"/>
+      <stop offset="0.62" stop-color="#48aa2b"/>
+      <stop offset="0.8" stop-color="#68b94c"/>
+      <stop offset="1" stop-color="#8dcb78"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#plastic-symbol-small)" d="M55.87 17.13V35.23A36.9 36.9 0 0 0 92.77 72.13H110.87A27.4 27.4 0 1 1 64 95.31A27.4 27.4 0 1 1 32.69 64A27.4 27.4 0 1 1 55.87 17.13ZM65.37 35.23A27.4 27.4 0 1 1 120.17 35.23A27.4 27.4 0 1 1 65.37 35.23Z"/>
+</svg>

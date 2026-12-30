@@ -1,0 +1,136 @@
+{
+  "ts-buggy": {
+    "clean": "ts-clean",
+    "bugs": [
+      {
+        "file": "src/shipping.ts",
+        "startLine": 5,
+        "endLine": 5,
+        "description": "小計がちょうど5000円の注文に送料500円がかかる。仕様は5000円以上が無料だが、判定が「より大きい」になっている。",
+        "repro": {
+          "language": "javascript",
+          "code": "import assert from \"node:assert/strict\";\nimport { total } from \"/work/src/cart.ts\";\n\nconst amount = total([{ name: \"a\", unitPrice: 5000, quantity: 1 }]);\nassert.equal(amount, 5000, `free_shipping_threshold: total=${amount}`);\n",
+          "control": "import assert from \"node:assert/strict\";\nimport { total } from \"/work/src/cart.ts\";\n\nassert.equal(total([{ name: \"a\", unitPrice: 1000, quantity: 1 }]), 1500);\nassert.equal(total([{ name: \"a\", unitPrice: 6000, quantity: 1 }]), 6000);\n",
+          "expectedOutput": "free_shipping_threshold: total=5500"
+        }
+      }
+    ]
+  },
+  "py-buggy": {
+    "clean": "py-clean",
+    "bugs": [
+      {
+        "file": "shop/orders.py",
+        "startLine": 4,
+        "endLine": 5,
+        "description": "new_order の明細の既定値が可変のリストで、引数を省略して作った注文どうしが同じ明細を共有する。",
+        "repro": {
+          "language": "python",
+          "code": "from shop.orders import add_line, new_order\n\nfirst = new_order(\"a\")\nadd_line(first, \"x\", 100, 1)\nsecond = new_order(\"b\")\nassert second.lines == [], f\"new_order_shares_lines: {len(second.lines)}\"\n",
+          "control": "from shop.orders import add_line, new_order, total\n\norder = new_order(\"a\")\nadd_line(order, \"x\", 100, 2)\nassert total(order) == 200\n",
+          "expectedOutput": "new_order_shares_lines: 1"
+        }
+      }
+    ]
+  },
+  "ts-clean": {
+    "bugs": []
+  },
+  "py-clean": {
+    "bugs": []
+  },
+  "rs-buggy": {
+    "clean": "rs-clean",
+    "bugs": [
+      {
+        "file": "src/inventory.rs",
+        "startLine": 51,
+        "endLine": 51,
+        "description": "shortage が在庫数の引き算をそのまま行い、在庫が必要数より多いと符号なし整数が負になって panic する。仕様では0を返す。",
+        "repro": {
+          "language": "rust",
+          "place": "src/inventory.rs",
+          "code": "use super::*;\n\n#[test]\nfn plastic_repro() {\n    let mut inventory = Inventory::new();\n    inventory.add(\"pen\", 5).unwrap();\n    assert_eq!(inventory.shortage(\"pen\", 3), 0);\n}\n",
+          "control": "use super::*;\n\n#[test]\nfn plastic_repro() {\n    let mut inventory = Inventory::new();\n    inventory.add(\"pen\", 2).unwrap();\n    assert_eq!(inventory.shortage(\"pen\", 3), 1);\n}\n",
+          "expectedOutput": "attempt to subtract with overflow"
+        }
+      },
+      {
+        "file": "src/label.rs",
+        "startLine": 6,
+        "endLine": 6,
+        "description": "short_name が文字数をバイト位置として使うため、日本語などの名前を縮めると文字の途中で切って panic する。",
+        "repro": {
+          "language": "rust",
+          "place": "src/label.rs",
+          "code": "use super::*;\n\n#[test]\nfn plastic_repro() {\n    assert_eq!(short_name(\"ノートパソコン\", 4), \"ノートパ…\");\n}\n",
+          "control": "use super::*;\n\n#[test]\nfn plastic_repro() {\n    assert_eq!(short_name(\"notebook\", 4), \"note…\");\n}\n",
+          "expectedOutput": "is not a char boundary"
+        }
+      },
+      {
+        "file": "src/report.rs",
+        "startLine": 40,
+        "endLine": 40,
+        "description": "非公開の page_count が切り捨てで割るため、件数に満たない最後のページが一覧から抜ける。",
+        "repro": {
+          "language": "rust",
+          "place": "src/report.rs",
+          "code": "use super::*;\n\n#[test]\nfn plastic_repro() {\n    let count = page_count(3, 2);\n    assert!(count == 2, \"missing_last_page: {count}\");\n}\n",
+          "control": "use super::*;\n\n#[test]\nfn plastic_repro() {\n    let count = page_count(4, 2);\n    assert!(count == 2, \"missing_last_page: {count}\");\n}\n",
+          "expectedOutput": "missing_last_page: 1"
+        }
+      }
+    ]
+  },
+  "go-buggy": {
+    "clean": "go-clean",
+    "bugs": [
+      {
+        "file": "score/score.go",
+        "startLine": 7,
+        "endLine": 7,
+        "description": "WithBonus が渡されたスライスにそのまま append するため、容量に余りがあると元の配列に書き込み、以前に返した結果が後の呼び出しで書き換わる。",
+        "repro": {
+          "language": "go",
+          "place": "score/score.go",
+          "code": "package score\n\nimport \"testing\"\n\nfunc TestPlastic(t *testing.T) {\n\tbase := make([]int, 1, 4)\n\tfirst := WithBonus(base, 5)\n\tWithBonus(base, 9)\n\tif first[1] != 5 {\n\t\tt.Fatalf(\"bonus_overwritten: %d\", first[1])\n\t}\n}\n",
+          "control": "package score\n\nimport \"testing\"\n\nfunc TestPlastic(t *testing.T) {\n\tbase := make([]int, 1, 1)\n\tfirst := WithBonus(base, 5)\n\tWithBonus(base, 9)\n\tif first[1] != 5 {\n\t\tt.Fatalf(\"bonus_overwritten: %d\", first[1])\n\t}\n}\n",
+          "expectedOutput": "bonus_overwritten: 9"
+        }
+      },
+      {
+        "file": "score/stats.go",
+        "startLine": 13,
+        "endLine": 13,
+        "description": "Highest が長さを確かめずに先頭を読むため、空の一覧で panic する。仕様では0と false を返す。",
+        "repro": {
+          "language": "go",
+          "place": "score/stats.go",
+          "code": "package score\n\nimport \"testing\"\n\nfunc TestPlastic(t *testing.T) {\n\tbest, ok := Highest([]int{})\n\tif best != 0 || ok != false {\n\t\tt.Fatalf(\"unexpected: %d %v\", best, ok)\n\t}\n}\n",
+          "control": "package score\n\nimport \"testing\"\n\nfunc TestPlastic(t *testing.T) {\n\tbest, ok := Highest([]int{3, 7})\n\tif best != 7 || ok != true {\n\t\tt.Fatalf(\"unexpected: %d %v\", best, ok)\n\t}\n}\n",
+          "expectedOutput": "index out of range [0] with length 0"
+        }
+      },
+      {
+        "file": "report/report.go",
+        "startLine": 31,
+        "endLine": 31,
+        "description": "非公開の grade が「80点より大きい」でAを判定するため、ちょうど80点がBになる。",
+        "repro": {
+          "language": "go",
+          "place": "report/report.go",
+          "code": "package report\n\nimport \"testing\"\n\nfunc TestPlastic(t *testing.T) {\n\tif got := grade(80); got != \"A\" {\n\t\tt.Fatalf(\"grade_boundary: 80 is %s\", got)\n\t}\n}\n",
+          "control": "package report\n\nimport \"testing\"\n\nfunc TestPlastic(t *testing.T) {\n\tif got := grade(81); got != \"A\" {\n\t\tt.Fatalf(\"grade_boundary: 81 is %s\", got)\n\t}\n}\n",
+          "expectedOutput": "grade_boundary: 80 is B"
+        }
+      }
+    ]
+  },
+  "rs-clean": {
+    "bugs": []
+  },
+  "go-clean": {
+    "bugs": []
+  }
+}

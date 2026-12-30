@@ -1,0 +1,66 @@
+// Persistence for user settings configured via /setting.
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DEFAULT_SCAN_MODE, normalizeScanMode } from "../agents/mode.ts";
+import type { ScanMode } from "../contracts.ts";
+
+export interface UserSettings {
+  /** Allow internet access from sandbox (prepare / runner) VMs. Default: false. */
+  allowInternet: boolean;
+  /** Enable logo, status badge, and thinking animations. Default: true. */
+  animations: boolean;
+  /** Enable terminal mouse capture. Default: true. */
+  mouse: boolean;
+  /** Lines scrolled per mouse wheel tick (1-10). Default: 3. */
+  scrollSpeed: number;
+  /** Show the key-hint row below the input box. Default: true. */
+  shortcutHints: boolean;
+  /** Scan depth (quick / standard / deep). Default: standard. */
+  scanMode: ScanMode;
+}
+
+export const SCROLL_SPEED = { min: 1, max: 10, step: 1, default: 3 } as const;
+
+export const DEFAULT_SETTINGS: Readonly<UserSettings> = {
+  allowInternet: false,
+  animations: true,
+  mouse: true,
+  scrollSpeed: SCROLL_SPEED.default,
+  shortcutHints: true,
+  scanMode: DEFAULT_SCAN_MODE,
+};
+const settingsFile = (home: string) => join(home, "settings.json");
+
+const cleanBool = (value: unknown, fallback: boolean): boolean => (typeof value === "boolean" ? value : fallback);
+const cleanScanMode = (value: unknown): ScanMode => normalizeScanMode(value, DEFAULT_SCAN_MODE);
+const cleanScrollSpeed = (value: unknown): number => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return SCROLL_SPEED.default;
+  return Math.max(SCROLL_SPEED.min, Math.min(SCROLL_SPEED.max, Math.round(value)));
+};
+
+/** Replaces missing or unrecognized values with defaults, clamping scrollSpeed to 1-10 and normalizing legacy scan modes. */
+export const cleanSettings = (value: Partial<Record<keyof UserSettings, unknown>> | null): UserSettings => {
+  const raw = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const own = <K extends keyof UserSettings>(k: K) => (Object.hasOwn(raw, k) ? raw[k] : undefined);
+  return {
+    allowInternet: cleanBool(own("allowInternet"), DEFAULT_SETTINGS.allowInternet),
+    animations: cleanBool(own("animations"), DEFAULT_SETTINGS.animations),
+    mouse: cleanBool(own("mouse"), DEFAULT_SETTINGS.mouse),
+    scrollSpeed: cleanScrollSpeed(own("scrollSpeed")),
+    shortcutHints: cleanBool(own("shortcutHints"), DEFAULT_SETTINGS.shortcutHints),
+    scanMode: cleanScanMode(own("scanMode")),
+  };
+};
+
+export function loadSettings(home: string): UserSettings {
+  try {
+    return cleanSettings(JSON.parse(readFileSync(settingsFile(home), "utf8")) as Partial<UserSettings> | null);
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+export function saveSettings(home: string, settings: UserSettings) {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  writeFileSync(settingsFile(home), `${JSON.stringify(cleanSettings(settings), null, 2)}\n`, { mode: 0o600 });
+}

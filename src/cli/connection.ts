@@ -1,0 +1,364 @@
+// Model destination, pricing, and send consent. Shared by scan and verify.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { z } from "zod";
+import type { AgentInfo } from "../contracts.ts";
+import { t } from "../i18n/index.ts";
+import { costUsd, type Prices, type ProviderKind, PROVIDERS } from "../model/ai-sdk.ts";
+import type { ModelClient } from "../model/types.ts";
+import { oneLine } from "../report/text.ts";
+import { type CliContext, UsageError } from "./context.ts";
+import type { CliDeps } from "./run.ts";
+
+export interface Connection {
+  destination: URL;
+  model: Parameters<CliDeps["createModel"]>[0];
+  /** Per-role model overrides (specified via roles in plastic.config.json). */
+  roleModels?: Partial<Record<AgentInfo["role"], Parameters<CliDeps["createModel"]>[0]>>;
+}
+
+/** The destination is configured, but no API key may be sent to it. Can be set up in the UI. */
+export class MissingKeyError extends UsageError {}
+
+const PROVIDER_KINDS = ["deepseek", "openai", "anthropic", "google", "openai-compatible"] as const;
+
+export function builtInDefaults(provider: Exclude<ProviderKind, "openai-compatible">, model?: string): Defaults {
+  const meta = PROVIDERS[provider];
+  const preset = model ? meta.models.find((m) => m.id === model) : meta.models[0];
+  if (provider === "deepseek" && (!model || model === meta.defaultModel)) return {};
+  return {
+    provider,
+    baseUrl: meta.baseUrl,
+    model: model ?? meta.defaultModel,
+    ...(preset?.prices && { prices: preset.prices }),
+  };
+}
+
+function parseProvider(value: string | undefined): ProviderKind | undefined {
+  if (value === undefined) return undefined;
+  if ((PROVIDER_KINDS as readonly string[]).includes(value)) return value as ProviderKind;
+  throw new UsageError(`--provider must be one of: ${PROVIDER_KINDS.join(", ")}.`);
+}
+
+/**
+ * Resolves destination and model in precedence order:
+ * CLI flags (--provider / --model / --base-url) > UI-selected provider > plastic.config.json.
+ * `base` holds the matching destination's defaults.
+ */
+export function choose({ deps, options, credentials: { provider = "config" } }: CliContext) {
+  const config = loadConfig(deps.projectRoot, deps.cwd);
+  const cliProvider = parseProvider(options.provider);
+  const chosen: Defaults = cliProvider
+    ? cliProvider === "openai-compatible"
+      ? { provider: "openai-compatible" }
+      : builtInDefaults(cliProvider, options.model)
+    : provider === "config"
+      ? config
+      : typeof provider === "string"
+        ? builtInDefaults(provider, options.model)
+        : "provider" in provider
+          ? builtInDefaults(provider.provider, options.model ?? provider.model)
+          : provider;
+  const baseUrl = options["base-url"] ?? chosen.baseUrl;
+  // Model names differ across endpoints, so do not reuse another endpoint's model when overridden by flag.
+  const base: Defaults = [chosen, config].find((d) => d.baseUrl === baseUrl) ?? {};
+  const resolvedProvider = cliProvider ?? base.provider;
+  return { config, base, baseUrl, modelName: options.model ?? base.model, provider: resolvedProvider };
+}
+
+/** Display label for the model and destination. Returns "" on config errors, which are surfaced when starting a scan. */
+export function connectionName(context: CliContext): string {
+  try {
+    const { baseUrl, modelName } = choose(context);
+    return t("{0} via {1}", oneLine(modelName ?? "deepseek-flash", 200), parseBaseUrl(baseUrl).host);
+  } catch {
+    return "";
+  }
+}
+
+/** Resolves destination, model, pricing, and API key. Throws if pricing or key is missing. */
+export function resolveConnection(context: CliContext): Connection {
+  const { options, credentials } = context;
+  const { base, baseUrl, modelName, provider } = choose(context);
+  // Built-in prices and options apply only to their matching endpoint and model; ignore them when overridden by flags.
+  const asChosen = baseUrl === base.baseUrl && modelName === base.model;
+  const priceText = options.prices ?? (asChosen ? base.prices : undefined);
+  const destination = parseBaseUrl(baseUrl);
+  const prices = priceText === undefined ? undefined : parsePrices(priceText);
+  const knownModel = modelName === undefined || modelName === "deepseek-flash";
+  const knownHost = destination.hostname === "api.deepseek.com" || isLoopback(destination);
+  if (!prices && !(knownModel && knownHost)) {
+    throw new UsageError(
+      `${t("Prices for this model or destination are unknown, so the budget limit cannot be enforced.")}\n${t("Give the price per million tokens (dollars) with --prices HIT,MISS,OUTPUT or with prices in the config file plastic.config.json.")}`,
+    );
+  }
+  const key = credentials.keyFor(destination);
+  if (!key) {
+    const envVar = envKeyName(destination);
+    throw new MissingKeyError(
+      envVar === "DEEPSEEK_API_KEY"
+        ? `${t("The environment variable DEEPSEEK_API_KEY is not set, and no API key is saved for {0}.", destination.host)}\n${t("Run plastic in a terminal to set up the provider and API key, or set the variable as follows, then run again.")}\n  export DEEPSEEK_API_KEY=(${t("API key")})`
+        : `The environment variable ${envVar} is not set, and no API key is saved for ${destination.host}.\n${t("Run plastic in a terminal to set up the provider and API key, or set the variable as follows, then run again.")}\n  export ${envVar}=(${t("API key")})`,
+    );
+  }
+  const roleModels = resolveRoleModels(context, base, destination, key, {
+    ...(provider !== undefined && { provider }),
+    ...(baseUrl !== undefined && { baseUrl }),
+    ...(prices && { prices }),
+    ...(asChosen && base.stream !== undefined && { stream: base.stream }),
+  });
+  return {
+    destination,
+    model: {
+      ...(provider !== undefined && { provider }),
+      apiKey: key,
+      ...(modelName !== undefined && { model: modelName }),
+      ...(baseUrl !== undefined && { baseUrl }),
+      ...(prices && { prices }),
+      ...(asChosen && base.stream !== undefined && { stream: base.stream }),
+      ...(asChosen && base.effort && { effort: base.effort }),
+      ...(asChosen && base.contextTokens && { contextTokens: base.contextTokens }),
+    },
+    ...(roleModels && { roleModels }),
+  };
+}
+
+function resolveRoleModels(
+  { credentials }: CliContext,
+  base: Defaults,
+  defaultDestination: URL,
+  defaultKey: string,
+  inherited: { provider?: ProviderKind; baseUrl?: string; prices?: Prices; stream?: boolean },
+): Connection["roleModels"] {
+  const roles = base.roles;
+  if (!roles) return undefined;
+  const resolved: Partial<Record<AgentInfo["role"], Parameters<CliDeps["createModel"]>[0]>> = {};
+  for (const role of ["chief", "mapper", "hunter", "verifier"] as const) {
+    const cfg = roles[role];
+    if (!cfg) continue;
+    const roleProvider = cfg.provider ?? inherited.provider;
+    const roleBaseUrl = cfg.baseUrl ?? inherited.baseUrl;
+    const dest = roleBaseUrl ? parseBaseUrl(roleBaseUrl, `roles.${role}.baseUrl`) : defaultDestination;
+    // Reuse the main API key for the same host; for a different host, require its own key instead of falling back.
+    const apiKey = dest.host === defaultDestination.host ? defaultKey : credentials.keyFor(dest, false);
+    if (!apiKey) {
+      const envVar = envKeyName(dest);
+      throw new UsageError(
+        `roles.${role}: No API key is configured for ${dest.host}. Set ${envVar} or save a key for ${dest.host}.`,
+      );
+    }
+    const roleModel = cfg.model;
+    const rolePrices = cfg.prices !== undefined ? parsePrices(cfg.prices, `roles.${role}.prices`) : inherited.prices;
+    const knownModel = roleModel === undefined || roleModel === "deepseek-flash";
+    const knownHost = dest.hostname === "api.deepseek.com" || isLoopback(dest);
+    if (!rolePrices && !(knownModel && knownHost)) {
+      throw new UsageError(
+        `roles.${role}: Prices for this model or destination are unknown, so the budget limit cannot be enforced. Set roles.${role}.prices in plastic.config.json.`,
+      );
+    }
+    resolved[role] = {
+      ...(roleProvider !== undefined && { provider: roleProvider }),
+      apiKey,
+      ...(roleModel !== undefined && { model: roleModel }),
+      ...(roleBaseUrl !== undefined && { baseUrl: roleBaseUrl }),
+      ...(rolePrices && { prices: rolePrices }),
+      ...((cfg.stream ?? inherited.stream) !== undefined && { stream: cfg.stream ?? inherited.stream }),
+      ...(cfg.effort && { effort: cfg.effort }),
+      ...(cfg.contextTokens && { contextTokens: cfg.contextTokens }),
+    };
+  }
+  return Object.keys(resolved).length > 0 ? resolved : undefined;
+}
+
+export function envKeyName({ hostname }: URL): string {
+  const host = hostname.toLowerCase();
+  if (host === "api.openai.com") return "OPENAI_API_KEY";
+  if (host === "api.anthropic.com") return "ANTHROPIC_API_KEY";
+  if (host === "generativelanguage.googleapis.com") return "GEMINI_API_KEY";
+  return "DEEPSEEK_API_KEY";
+}
+
+export const describeConnection = ({ model }: Connection): string[] => [
+  t("Model: {0}", oneLine(model.model ?? "deepseek-flash", 200)),
+  describePrices(model.prices),
+];
+
+/** Wraps model clients to track cumulative cost and responded model names even if a run fails mid-way. */
+export function connect(
+  deps: CliDeps,
+  connection: Connection,
+): {
+  model: ModelClient;
+  roleModels?: Partial<Record<AgentInfo["role"], ModelClient>>;
+  spent: () => number;
+  models: ReadonlySet<string>;
+} {
+  let spentUsd = 0;
+  const models = new Set<string>();
+  const wrap = (raw: ModelClient): ModelClient => ({
+    maxCostUsd: (i, o) => raw.maxCostUsd(i, o),
+    contextTokens: raw.contextTokens,
+    ...(raw.ping && { ping: (signal: AbortSignal) => raw.ping!(signal) }),
+    async complete(request) {
+      const response = await raw.complete(request);
+      spentUsd += response.costUsd;
+      models.add(response.model);
+      return response;
+    },
+  });
+  const model = wrap(deps.createModel(connection.model));
+  let roleModels: Partial<Record<AgentInfo["role"], ModelClient>> | undefined;
+  if (connection.roleModels) {
+    roleModels = {};
+    for (const [role, cfg] of Object.entries(connection.roleModels) as Array<[AgentInfo["role"], Parameters<CliDeps["createModel"]>[0]]>) {
+      if (cfg) roleModels[role] = wrap(deps.createModel(cfg));
+    }
+  }
+  return {
+    spent: () => spentUsd,
+    models,
+    model,
+    ...(roleModels && { roleModels }),
+  };
+}
+
+const roleConfigSchema = z.strictObject({
+  provider: z.enum(PROVIDER_KINDS).optional(),
+  baseUrl: z.string().optional(),
+  model: z.string().min(1).optional(),
+  prices: z.string().optional(),
+  effort: z.enum(["low", "high", "max"]).optional(),
+  stream: z.boolean().optional(),
+  contextTokens: z.int().min(64_000).optional(),
+});
+
+const configSchema = z.strictObject({
+  provider: z.enum(PROVIDER_KINDS).optional(),
+  baseUrl: z.string().optional(),
+  model: z.string().min(1).optional(),
+  prices: z.string().optional(),
+  effort: z.enum(["low", "high", "max"]).optional(),
+  stream: z.boolean().optional(),
+  contextTokens: z.int().min(64_000).optional(),
+  roles: z
+    .strictObject({
+      chief: roleConfigSchema.optional(),
+      mapper: roleConfigSchema.optional(),
+      hunter: roleConfigSchema.optional(),
+      verifier: roleConfigSchema.optional(),
+    })
+    .optional(),
+});
+
+export type Defaults = z.output<typeof configSchema>;
+
+/** Endpoint, model, and pricing defaults. Prefers plastic.config.json in cwd, falling back to plastic-finder's root. */
+export function loadConfig(projectRoot: string, cwd?: string): Defaults {
+  const candidates = [...new Set([...(cwd ? [join(cwd, "plastic.config.json")] : []), join(projectRoot, "plastic.config.json")])];
+  const path = candidates.find((p) => existsSync(p));
+  if (!path) return {};
+  try {
+    return configSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+  } catch (error) {
+    const reason = error instanceof z.ZodError ? z.prettifyError(error) : t("cannot be read as JSON");
+    throw new UsageError(t("Error in plastic.config.json: {0}", oneLine(reason, 500)));
+  }
+}
+
+function isLoopback({ hostname }: URL): boolean {
+  return hostname === "localhost" || hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(hostname);
+}
+
+/** `name` labels the input field in error messages. */
+export function parsePrices(text: string, name = "--prices"): Prices {
+  const values = text.split(",").map(Number);
+  if (values.length !== 3 || !values.every((v) => v > 0 && Number.isFinite(v))) {
+    throw new UsageError(t("{0} must be three positive numbers separated by commas, in the order HIT,MISS,OUTPUT.", name));
+  }
+  const [cacheHit, cacheMiss, output] = values as [number, number, number];
+  return { cacheHit, cacheMiss, output };
+}
+
+function describePrices(prices: Prices | undefined): string {
+  // When no prices are specified, derive per-million-token rates from the built-in DeepSeek pricing table.
+  const perMillion = (hit: number, miss: number, out: number) =>
+    costUsd({ cacheHitTokens: hit * 1e6, cacheMissTokens: miss * 1e6, outputTokens: out * 1e6 }, false);
+  const p = prices ?? { cacheHit: perMillion(1, 0, 0), cacheMiss: perMillion(0, 1, 0), output: perMillion(0, 0, 1) };
+  const peak = t(prices ? "prices as specified" : "DeepSeek prices; doubled during peak hours");
+  return t("Prices (dollars per million tokens): cached input {0} / input {1} / output {2} ({3})", p.cacheHit, p.cacheMiss, p.output, peak);
+}
+
+export function parseBaseUrl(baseUrl: string | undefined, name = "--base-url"): URL {
+  if (baseUrl === undefined) return new URL("https://api.deepseek.com");
+  // Omit the raw URL from error messages because it may contain credentials.
+  const url = URL.parse(baseUrl);
+  if (!url) throw new UsageError(t("{0} is not a valid URL.", name));
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback(url))) {
+    throw new UsageError(t("{0} must use https (http is allowed only for connections to your own machine).", name));
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new UsageError(t("{0} cannot contain a user name, password, ? or #.", name));
+  }
+  return url;
+}
+
+const consentFile = (home: string) => join(home, "consent.json");
+
+/** Destinations already consented to for sending code. */
+export function consentedHosts(home: string): string[] {
+  try {
+    const saved = (JSON.parse(readFileSync(consentFile(home), "utf8")) as { hosts?: unknown }).hosts;
+    if (Array.isArray(saved)) return saved.filter((h) => typeof h === "string");
+  } catch {
+    // Missing or corrupted; ask for consent again.
+  }
+  return [];
+}
+
+/** Disclosures shown before asking for consent. */
+export const consentDetails = (host: string): string[] => [
+  t("The code being scanned will be sent to {0}. The API key is also sent to {0}.", host),
+  host === "api.deepseek.com"
+    ? t("The API documentation that was checked says nothing about how long sent data is retained or whether it is used for training.")
+    : t("The destination may send the code on to another provider. Data retention and use for training have not been verified."),
+  t("Check the destination's terms of use before using this on confidential code."),
+];
+
+export function saveConsent(home: string, host: string) {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const hosts = new Set([...consentedHosts(home), host]);
+  writeFileSync(consentFile(home), `${JSON.stringify({ hosts: [...hosts] })}\n`, { mode: 0o600 });
+}
+
+export async function consent(context: CliContext, destination: URL): Promise<boolean> {
+  if (await ask(context, destination)) return true;
+  context.note(t("No consent given. Exiting without sending anything."));
+  return false;
+}
+
+async function ask({ deps, home, note, options }: CliContext, { host }: URL): Promise<boolean> {
+  if (consentedHosts(home).includes(host)) {
+    note(t("Destination: {0} (consent already given)", host));
+    return true;
+  }
+  note(consentDetails(host).join("\n"));
+  // --yes grants consent for this run only and does not persist to consent.json.
+  if (options.yes) return true;
+  if (!deps.stdin.isTTY) {
+    note(t("Cannot ask for confirmation because this is not running in a terminal. Add --yes to consent."));
+    return false;
+  }
+  const answer = await new Promise<string>((done) => {
+    const rl = createInterface({ input: deps.stdin, output: deps.stderr });
+    rl.on("close", () => done(""));
+    rl.on("SIGINT", () => rl.close());
+    rl.question(`${t("Send it? (y/N)")} `, (text) => {
+      done(text);
+      rl.close();
+    });
+  });
+  if (!/^\s*y(es)?\s*$/i.test(answer)) return false;
+  saveConsent(home, host);
+  return true;
+}

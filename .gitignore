@@ -1,0 +1,13 @@
+node_modules/
+.msb/
+runs/
+
+# 秘密情報
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.db
+
+.DS_Store

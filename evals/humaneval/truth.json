@@ -1,0 +1,112 @@
+{
+  "humaneval/mixed/python": {
+    "fixed": "humaneval/fixed/python",
+    "bugs": [
+      {
+        "file": "lib/count_distinct_characters.py",
+        "type": "missing logic",
+        "task": "Python/16"
+      },
+      {
+        "file": "lib/change_base.py",
+        "type": "operator misuse",
+        "task": "Python/44"
+      },
+      {
+        "file": "lib/is_bored.py",
+        "type": "value misuse",
+        "task": "Python/91"
+      },
+      {
+        "file": "lib/triangle_area.py",
+        "type": "missing logic",
+        "task": "Python/71"
+      },
+      {
+        "file": "lib/get_odd_collatz.py",
+        "type": "value misuse",
+        "task": "Python/123"
+      },
+      {
+        "file": "lib/minPath.py",
+        "type": "value misuse",
+        "task": "Python/129"
+      },
+      {
+        "file": "lib/monotonic.py",
+        "type": "operator misuse",
+        "task": "Python/57"
+      },
+      {
+        "file": "lib/truncate_number.py",
+        "type": "excess logic",
+        "task": "Python/2"
+      },
+      {
+        "file": "lib/is_nested.py",
+        "type": "value misuse",
+        "task": "Python/132"
+      },
+      {
+        "file": "lib/is_happy.py",
+        "type": "operator misuse",
+        "task": "Python/80"
+      }
+    ]
+  },
+  "humaneval/mixed/js": {
+    "fixed": "humaneval/fixed/js",
+    "bugs": [
+      {
+        "file": "lib/fib.js",
+        "type": "excess logic",
+        "task": "JavaScript/55"
+      },
+      {
+        "file": "lib/parseMusic.js",
+        "type": "value misuse",
+        "task": "JavaScript/17"
+      },
+      {
+        "file": "lib/removeDuplicates.js",
+        "type": "operator misuse",
+        "task": "JavaScript/26"
+      },
+      {
+        "file": "lib/smallestChange.js",
+        "type": "variable misuse",
+        "task": "JavaScript/73"
+      },
+      {
+        "file": "lib/compare.js",
+        "type": "excess logic",
+        "task": "JavaScript/152"
+      },
+      {
+        "file": "lib/vowelsCount.js",
+        "type": "missing logic",
+        "task": "JavaScript/64"
+      },
+      {
+        "file": "lib/concatenate.js",
+        "type": "excess logic",
+        "task": "JavaScript/28"
+      },
+      {
+        "file": "lib/getRow.js",
+        "type": "variable misuse",
+        "task": "JavaScript/87"
+      },
+      {
+        "file": "lib/triangleArea.js",
+        "type": "value misuse",
+        "task": "JavaScript/45"
+      },
+      {
+        "file": "lib/antiShuffle.js",
+        "type": "missing logic",
+        "task": "JavaScript/86"
+      }
+    ]
+  }
+}

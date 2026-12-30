@@ -1,0 +1,43 @@
+{
+  "name": "plastic-finder",
+  "version": "0.1.0-beta.1",
+  "description": "AI bug finder that deterministically confirms bugs by reproducing them inside isolated microsandbox VMs.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/allpaqa-labs/Plastic-Finder.git"
+  },
+  "private": true,
+  "type": "module",
+  "bin": {
+    "plastic": "./src/cli/main.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "tsc && node --test 'test/*.test.ts'",
+    "test:live": "PLASTIC_LIVE=1 node --test test/deepseek.live.ts",
+    "plastic": "node src/cli/main.ts",
+    "test:vm": "MSB_HOME=$PWD/.msb node --test --test-concurrency=1 spikes/phase0/sandbox.test.ts test/sandbox.vm.ts test/native.vm.ts test/e2e.vm.ts",
+    "eval:score": "node --disable-warning=ExperimentalWarning evals/score.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.129",
+    "@ai-sdk/deepseek": "^3.0.105",
+    "@ai-sdk/google": "^4.0.149",
+    "@ai-sdk/openai": "^4.0.145",
+    "@ai-sdk/openai-compatible": "^3.0.112",
+    "ai": "^7.1.22",
+    "gpt-tokenizer": "^4.1.2",
+    "microsandbox": "0.8.7",
+    "tree-sitter-wasms": "^0.1.13",
+    "web-tree-sitter": "^0.24.7",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "7.1.2"
+  }
+}
