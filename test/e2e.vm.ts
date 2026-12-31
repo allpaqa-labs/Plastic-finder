@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -85,7 +85,11 @@ function cli(ws: Ws, args: string[], options: { detached?: boolean; timeoutMs?: 
   done.catch(() => {});
   return { child, done, out };
 }
-const scanArgs = (ws: Ws, url: string) => ["scan", ws.target, "--yes", "--base-url", url, "--parallel", "2"];
+const scanArgs = (ws: Ws, url: string) => {
+  mkdirSync(ws.home, { recursive: true });
+  writeFileSync(join(ws.home, "credentials.json"), JSON.stringify({ keys: { [new URL(url).origin]: KEY } }));
+  return ["scan", ws.target, "--yes", "--base-url", url, "--parallel", "2"];
+};
 
 async function waitFor(what: string, check: () => unknown, ms: number) {
   const end = Date.now() + ms;

@@ -231,7 +231,8 @@ function observeBody(body: ReadableStream<Uint8Array>, onBytes: () => void): Rea
 }
 
 function defaultBaseUrl(provider: ProviderKind): string {
-  return provider === "openai-compatible" ? PROVIDERS.deepseek.baseUrl : PROVIDERS[provider].baseUrl;
+  if (provider === "openai-compatible") throw new Error("openai-compatible requires a base URL.");
+  return PROVIDERS[provider].baseUrl;
 }
 
 function defaultModel(provider: ProviderKind): string {
@@ -239,9 +240,8 @@ function defaultModel(provider: ProviderKind): string {
 }
 
 function missingKeyMessage(provider: ProviderKind): string {
-  if (provider === "deepseek" || provider === "openai-compatible") {
-    return rt("No API key. Set the environment variable DEEPSEEK_API_KEY.");
-  }
+  if (provider === "deepseek") return rt("No API key. Set the environment variable DEEPSEEK_API_KEY.");
+  if (provider === "openai-compatible") return rt("No API key. Set env or apiKey ({env:VAR}) in plastic.config.json, or save a key for this origin.");
   const envName = PROVIDERS[provider].envKeys[0]!;
   return `No API key. Set the environment variable ${envName}.`;
 }

@@ -28,6 +28,7 @@ Options for scan and verify (--out is for scan only; --id and --severity are for
   --severity high,crit  Verify only candidates with these severities (verify only)
   --yes                 Consent to sending code, for this time only
   --provider NAME       AI provider: deepseek, openai, anthropic, google, or openai-compatible
+                        openai-compatible requires --base-url or baseUrl in plastic.config.json
   --base-url URL        Destination. https only (http is allowed for your own machine).
   --model NAME          Model name
   --prices HIT,MISS,OUTPUT
@@ -41,14 +42,27 @@ Options for report, runs:
 
 Config file:
   Put plastic.config.json in the current folder or the plastic-finder folder to change defaults.
-  Keys: provider, baseUrl, model, prices, effort, contextTokens, stream. The API key cannot be written there.
+  Keys: provider, baseUrl, model, prices, effort, contextTokens, stream, env, apiKey.
+  A literal API key cannot be written there. apiKey may be "{env:VAR}" only.
+  provider openai-compatible requires baseUrl.
+  Custom endpoints name their key variables with env, for example ["ACME_API_KEY"].
 
 Environment variables:
-  DEEPSEEK_API_KEY      API key for DeepSeek / custom endpoints (overrides saved key in credentials.json)
-  OPENAI_API_KEY        API key for OpenAI
-  ANTHROPIC_API_KEY     API key for Anthropic
+  DEEPSEEK_API_KEY      API key for DeepSeek (overrides a saved DeepSeek key)
+  OPENAI_API_KEY        API key for OpenAI (overrides a saved OpenAI key)
+  ANTHROPIC_API_KEY     API key for Anthropic (overrides a saved Anthropic key)
   GEMINI_API_KEY        API key for Gemini (GOOGLE_GENERATIVE_AI_API_KEY also works)
   PLASTIC_HOME          Where runs are saved. Default is runs/ in plastic-finder
+  Custom endpoints use the env names declared in plastic.config.json, not a global variable.
+
+Connection and key precedence:
+  Destination: --provider / --base-url / --model, then the provider saved in credentials.json,
+  then plastic.config.json, then DeepSeek. Settings are merged; a flag does not discard unrelated config fields.
+  Built-in provider key: that provider's environment variable, then a key saved for that origin.
+  Changing only the base URL of a built-in provider keeps that provider's credentials.
+  Custom endpoint key: config env names, then apiKey "{env:VAR}", then a key saved for that origin.
+  --base-url alone, with no config entry, uses only a key saved for that origin.
+  openai-compatible needs an explicit base URL.
 
 Exit codes (scan / verify):
   0    Completed with no (newly) confirmed bugs

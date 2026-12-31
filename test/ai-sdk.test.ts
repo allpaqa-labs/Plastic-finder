@@ -44,6 +44,10 @@ const req = (extra: Partial<ModelRequest> = {}): ModelRequest => ({
   ...extra,
 });
 
+test("openai-compatible は base URL が必須", () => {
+  assert.throws(() => new AiSdkClient({ provider: "openai-compatible", apiKey: KEY }), /base URL/);
+});
+
 test("detectProvider: URLとモデル名からプロバイダーを判定する", () => {
   assert.equal(detectProvider("https://api.openai.com/v1"), "openai");
   assert.equal(detectProvider("https://api.anthropic.com/v1"), "anthropic");

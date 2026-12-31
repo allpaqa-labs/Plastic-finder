@@ -9,6 +9,7 @@ import { costUsd, type Prices, type ProviderKind, PROVIDERS } from "../model/ai-
 import type { ModelClient } from "../model/types.ts";
 import { oneLine } from "../report/text.ts";
 import { type CliContext, UsageError } from "./context.ts";
+import type { KeyLookup } from "./credentials.ts";
 import type { CliDeps } from "./run.ts";
 
 export interface Connection {
@@ -35,6 +36,19 @@ export function builtInDefaults(provider: Exclude<ProviderKind, "openai-compatib
   };
 }
 
+/** Fills the official base URL (and default model/prices) when a named provider is selected without an explicit endpoint. */
+export function withOfficialUrl(d: Defaults): Defaults {
+  if (!d.provider || d.provider === "openai-compatible" || d.provider === "deepseek" || d.baseUrl !== undefined) return d;
+  const built = builtInDefaults(d.provider, d.model);
+  return {
+    ...built,
+    ...d,
+    baseUrl: built.baseUrl,
+    model: d.model ?? built.model,
+    ...(d.prices === undefined && built.prices !== undefined && { prices: built.prices }),
+  };
+}
+
 function parseProvider(value: string | undefined): ProviderKind | undefined {
   if (value === undefined) return undefined;
   if ((PROVIDER_KINDS as readonly string[]).includes(value)) return value as ProviderKind;
@@ -44,6 +58,7 @@ function parseProvider(value: string | undefined): ProviderKind | undefined {
 /**
  * Resolves destination and model in precedence order:
  * CLI flags (--provider / --model / --base-url) > UI-selected provider > plastic.config.json.
+ * Lower-precedence fields are merged when they still apply (for example `--provider openai-compatible` keeps a config baseUrl).
  * `base` holds the matching destination's defaults.
  */
 export function choose({ deps, options, credentials: { provider = "config" } }: CliContext) {
@@ -51,19 +66,24 @@ export function choose({ deps, options, credentials: { provider = "config" } }: 
   const cliProvider = parseProvider(options.provider);
   const chosen: Defaults = cliProvider
     ? cliProvider === "openai-compatible"
-      ? { provider: "openai-compatible" }
+      ? { ...config, provider: "openai-compatible" }
       : builtInDefaults(cliProvider, options.model)
     : provider === "config"
-      ? config
+      ? withOfficialUrl(config)
       : typeof provider === "string"
         ? builtInDefaults(provider, options.model)
         : "provider" in provider
           ? builtInDefaults(provider.provider, options.model ?? provider.model)
           : provider;
+  const selectedProvider = cliProvider ?? chosen.provider;
   const baseUrl = options["base-url"] ?? chosen.baseUrl;
+  if (selectedProvider === "openai-compatible" && baseUrl === undefined) {
+    throw new UsageError(t("openai-compatible requires a base URL. Set --base-url or baseUrl in plastic.config.json."));
+  }
   // Model names differ across endpoints, so do not reuse another endpoint's model when overridden by flag.
-  const base: Defaults = [chosen, config].find((d) => d.baseUrl === baseUrl) ?? {};
-  const resolvedProvider = cliProvider ?? base.provider;
+  const configResolved = withOfficialUrl(config);
+  const base: Defaults = [chosen, configResolved].find((d) => d.baseUrl === baseUrl) ?? {};
+  const resolvedProvider = cliProvider ?? base.provider ?? selectedProvider;
   return { config, base, baseUrl, modelName: options.model ?? base.model, provider: resolvedProvider };
 }
 
@@ -93,20 +113,15 @@ export function resolveConnection(context: CliContext): Connection {
       `${t("Prices for this model or destination are unknown, so the budget limit cannot be enforced.")}\n${t("Give the price per million tokens (dollars) with --prices HIT,MISS,OUTPUT or with prices in the config file plastic.config.json.")}`,
     );
   }
-  const key = credentials.keyFor(destination);
-  if (!key) {
-    const envVar = envKeyName(destination);
-    throw new MissingKeyError(
-      envVar === "DEEPSEEK_API_KEY"
-        ? `${t("The environment variable DEEPSEEK_API_KEY is not set, and no API key is saved for {0}.", destination.host)}\n${t("Run plastic in a terminal to set up the provider and API key, or set the variable as follows, then run again.")}\n  export DEEPSEEK_API_KEY=(${t("API key")})`
-        : `The environment variable ${envVar} is not set, and no API key is saved for ${destination.host}.\n${t("Run plastic in a terminal to set up the provider and API key, or set the variable as follows, then run again.")}\n  export ${envVar}=(${t("API key")})`,
-    );
-  }
+  const lookup = credentialLookup(destination, provider, base);
+  const key = credentials.keyFor(destination, lookup);
+  if (!key) throw new MissingKeyError(missingKeyMessage(destination, lookup));
   const roleModels = resolveRoleModels(context, base, destination, key, {
     ...(provider !== undefined && { provider }),
     ...(baseUrl !== undefined && { baseUrl }),
     ...(prices && { prices }),
     ...(asChosen && base.stream !== undefined && { stream: base.stream }),
+    envNames: lookup.envNames,
   });
   return {
     destination,
@@ -129,7 +144,7 @@ function resolveRoleModels(
   base: Defaults,
   defaultDestination: URL,
   defaultKey: string,
-  inherited: { provider?: ProviderKind; baseUrl?: string; prices?: Prices; stream?: boolean },
+  inherited: { provider?: ProviderKind; baseUrl?: string; prices?: Prices; stream?: boolean; envNames?: readonly string[] },
 ): Connection["roleModels"] {
   const roles = base.roles;
   if (!roles) return undefined;
@@ -137,16 +152,20 @@ function resolveRoleModels(
   for (const role of ["chief", "mapper", "hunter", "verifier"] as const) {
     const cfg = roles[role];
     if (!cfg) continue;
-    const roleProvider = cfg.provider ?? inherited.provider;
+    // A role that only changes baseUrl is a custom endpoint unless it names a built-in provider.
+    const roleProvider = cfg.provider ?? (cfg.baseUrl ? undefined : inherited.provider);
     const roleBaseUrl = cfg.baseUrl ?? inherited.baseUrl;
     const dest = roleBaseUrl ? parseBaseUrl(roleBaseUrl, `roles.${role}.baseUrl`) : defaultDestination;
-    // Reuse the main API key for the same host; for a different host, require its own key instead of falling back.
-    const apiKey = dest.host === defaultDestination.host ? defaultKey : credentials.keyFor(dest, false);
+    const roleEnv = configEnvNames(cfg);
+    const lookup = credentialLookup(dest, roleProvider, {
+      env: roleEnv.length > 0 ? roleEnv : dest.host === defaultDestination.host ? inherited.envNames : undefined,
+    });
+    // Same destination rules as the main connection: a provider key is never reused for a different official host.
+    const apiKey = dest.host === defaultDestination.host && (roleProvider === undefined || roleProvider === inherited.provider) && roleEnv.length === 0
+      ? defaultKey
+      : credentials.keyFor(dest, lookup);
     if (!apiKey) {
-      const envVar = envKeyName(dest);
-      throw new UsageError(
-        `roles.${role}: No API key is configured for ${dest.host}. Set ${envVar} or save a key for ${dest.host}.`,
-      );
+      throw new UsageError(`roles.${role}: ${missingKeyMessage(dest, lookup)}`);
     }
     const roleModel = cfg.model;
     const rolePrices = cfg.prices !== undefined ? parsePrices(cfg.prices, `roles.${role}.prices`) : inherited.prices;
@@ -171,12 +190,38 @@ function resolveRoleModels(
   return Object.keys(resolved).length > 0 ? resolved : undefined;
 }
 
-export function envKeyName({ hostname }: URL): string {
+export function envKeyName({ hostname }: URL, provider?: ProviderKind): string {
   const host = hostname.toLowerCase();
-  if (host === "api.openai.com") return "OPENAI_API_KEY";
-  if (host === "api.anthropic.com") return "ANTHROPIC_API_KEY";
-  if (host === "generativelanguage.googleapis.com") return "GEMINI_API_KEY";
-  return "DEEPSEEK_API_KEY";
+  if (host === "api.openai.com" || provider === "openai") return "OPENAI_API_KEY";
+  if (host === "api.anthropic.com" || provider === "anthropic") return "ANTHROPIC_API_KEY";
+  if (host === "generativelanguage.googleapis.com" || provider === "google") return "GEMINI_API_KEY";
+  if (host === "api.deepseek.com" || provider === "deepseek") return "DEEPSEEK_API_KEY";
+  return "";
+}
+
+/** Built-in providers keep their own credentials when only the base URL changes. Custom endpoints use declared env names. */
+export function credentialLookup(destination: URL, provider: ProviderKind | undefined, source: { env?: readonly string[]; apiKey?: string; envNames?: readonly string[] } = {}): KeyLookup {
+  const host = destination.hostname.toLowerCase();
+  if (host === "api.deepseek.com" || host === "api.openai.com" || host === "api.anthropic.com" || host === "generativelanguage.googleapis.com") {
+    return { provider };
+  }
+  if (provider === "deepseek" || provider === "openai" || provider === "anthropic" || provider === "google") return { provider };
+  const envNames = source.envNames ?? configEnvNames(source);
+  return { ...(provider !== undefined && { provider }), ...(envNames.length > 0 && { envNames }) };
+}
+
+function missingKeyMessage(destination: URL, lookup: KeyLookup): string {
+  const official = envKeyName(destination, lookup.provider);
+  if (official) {
+    return official === "DEEPSEEK_API_KEY"
+      ? `${t("The environment variable DEEPSEEK_API_KEY is not set, and no API key is saved for {0}.", destination.host)}\n${t("Run plastic in a terminal to set up the provider and API key, or set the variable as follows, then run again.")}\n  export DEEPSEEK_API_KEY=(${t("API key")})`
+      : `The environment variable ${official} is not set, and no API key is saved for ${destination.host}.\n${t("Run plastic in a terminal to set up the provider and API key, or set the variable as follows, then run again.")}\n  export ${official}=(${t("API key")})`;
+  }
+  const names = lookup.envNames ?? [];
+  if (names.length > 0) {
+    return `${t("None of the environment variables {0} are set, and no API key is saved for {1}.", names.join(", "), destination.host)}\n${t("Set one of those variables, or run plastic in a terminal to save a key for this origin.")}`;
+  }
+  return `${t("No API key is saved for {0}.", destination.host)}\n${t("Run plastic in a terminal to save a key for this origin, or set env or apiKey ({env:VAR}) for this endpoint in plastic.config.json.")}`;
 }
 
 export const describeConnection = ({ model }: Connection): string[] => [
@@ -223,6 +268,16 @@ export function connect(
   };
 }
 
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const ENV_REF = /^\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/;
+
+const credentialFields = {
+  /** Ordered environment variable names that may supply this custom endpoint's API key. */
+  env: z.array(z.string().regex(ENV_NAME, "env entries must be environment variable names")).min(1).optional(),
+  /** Environment reference only, for example "{env:ACME_API_KEY}". Literal secrets are rejected. */
+  apiKey: z.string().regex(ENV_REF, 'apiKey must be an environment reference such as "{env:ACME_API_KEY}", not a literal key').optional(),
+};
+
 const roleConfigSchema = z.strictObject({
   provider: z.enum(PROVIDER_KINDS).optional(),
   baseUrl: z.string().optional(),
@@ -231,6 +286,7 @@ const roleConfigSchema = z.strictObject({
   effort: z.enum(["low", "high", "max"]).optional(),
   stream: z.boolean().optional(),
   contextTokens: z.int().min(64_000).optional(),
+  ...credentialFields,
 });
 
 const configSchema = z.strictObject({
@@ -241,6 +297,7 @@ const configSchema = z.strictObject({
   effort: z.enum(["low", "high", "max"]).optional(),
   stream: z.boolean().optional(),
   contextTokens: z.int().min(64_000).optional(),
+  ...credentialFields,
   roles: z
     .strictObject({
       chief: roleConfigSchema.optional(),
@@ -250,6 +307,14 @@ const configSchema = z.strictObject({
     })
     .optional(),
 });
+
+/** Environment variable names declared by a custom endpoint, env list first, then apiKey "{env:VAR}". */
+export function configEnvNames(source: { env?: readonly string[]; apiKey?: string }): string[] {
+  const names = [...(source.env ?? [])];
+  const ref = source.apiKey?.match(ENV_REF)?.[1];
+  if (ref && !names.includes(ref)) names.push(ref);
+  return names;
+}
 
 export type Defaults = z.output<typeof configSchema>;
 
