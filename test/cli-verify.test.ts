@@ -57,7 +57,7 @@ function setup(options: Setup = {}) {
     if (String(d).includes("(y/N)")) setImmediate(() => stdin.end(options.answer ?? ""));
   });
   const deps: CliDeps = {
-    env: { DEEPSEEK_API_KEY: KEY, PLASTIC_HOME: home },
+    env: { DEEPSEEK_API_KEY: KEY, PLASTIC_HOME: home, HOME: base, XDG_DATA_HOME: join(base, "xdg-data"), XDG_CONFIG_HOME: join(base, "xdg-config") },
     cwd: base,
     projectRoot: base,
     stdin,

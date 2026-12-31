@@ -92,7 +92,7 @@ function setup(options: Setup = {}) {
     close: async () => void state.closed++,
   } as unknown as ProjectSandbox;
   const deps: CliDeps = {
-    env: { DEEPSEEK_API_KEY: KEY, PLASTIC_HOME: home, ...options.env },
+    env: { DEEPSEEK_API_KEY: KEY, PLASTIC_HOME: home, HOME: base, XDG_DATA_HOME: join(base, "xdg-data"), XDG_CONFIG_HOME: join(base, "xdg-config"), ...options.env },
     cwd: base,
     projectRoot: base,
     stdin,
@@ -130,8 +130,8 @@ function setup(options: Setup = {}) {
   const saved = () => JSON.parse(readFileSync(join(home, runIds()[0]!, "report.json"), "utf8")) as ScanReport;
   /** CLI-only --base-url has no config env list, so tests that need a custom origin save a key for it. */
   const saveOrigin = (origin: string) => {
-    mkdirSync(home, { recursive: true });
-    const path = join(home, "credentials.json");
+    mkdirSync(join(base, "xdg-data", "plastic-finder"), { recursive: true });
+    const path = join(base, "xdg-data", "plastic-finder", "credentials.json");
     const prev = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as { keys?: Record<string, string> }) : { keys: {} };
     writeFileSync(path, JSON.stringify({ ...prev, keys: { ...prev.keys, [origin]: KEY } }));
   };
@@ -341,7 +341,7 @@ test("VMを開けなければ2。エラー文にキーがあっても出力し�
 
 test("main.ts は直接実行できる", () => {
   const main = fileURLToPath(new URL("../src/cli/main.ts", import.meta.url));
-  const env = { PATH: process.env.PATH, PLASTIC_HOME: join(root, "main") };
+  const env = { PATH: process.env.PATH, PLASTIC_HOME: join(root, "main"), HOME: root, XDG_DATA_HOME: join(root, "xdg-data"), XDG_CONFIG_HOME: join(root, "xdg-config") };
   const help = spawnSync(process.execPath, [main, "--help"], { env, encoding: "utf8" });
   assert.equal(help.status, 0);
   assert.match(help.stdout, /plastic scan/);

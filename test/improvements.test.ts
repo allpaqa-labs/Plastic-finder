@@ -334,7 +334,7 @@ test("plastic.config.json の roles 設定を読み込める", () => {
         },
       }),
     );
-    const cfg = loadConfig(dir, dir);
+    const cfg = loadConfig({}, dir);
     assert.equal(cfg.roles?.mapper?.effort, "low");
     assert.equal(cfg.roles?.chief?.model, "deepseek-flash");
   } finally {
@@ -347,7 +347,7 @@ test("roles の別ホストでAPIキーや料金が未設定なら明示エラ�
   const makeContext = (env: Record<string, string | undefined>): CliContext => ({
     deps: { projectRoot: dir, cwd: dir, env } as CliContext["deps"],
     options: {},
-    credentials: new Credentials(dir, env),
+    credentials: new Credentials(dir, { XDG_DATA_HOME: dir, HOME: dir, ...env }),
     home: dir,
     dbPath: join(dir, "plastic.db"),
     redact: (v) => v,

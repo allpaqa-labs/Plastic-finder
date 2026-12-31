@@ -261,6 +261,8 @@ export interface AiSdkOptions {
   /** Pin a fixed reasoning effort for models that accept only one value. */
   effort?: Effort;
   contextTokens?: number;
+  /** Extra request headers, already resolved from config. */
+  headers?: Record<string, string>;
 }
 
 /** Weakly caches raw SDK assistant content arrays (including thinking signatures and providerMetadata) across turns. */
@@ -276,6 +278,7 @@ export class AiSdkClient implements ModelClient {
   readonly #limits: TimeLimits;
   readonly #prices: Prices | undefined;
   readonly #effort: Effort | undefined;
+  readonly #headers: Record<string, string> | undefined;
   readonly contextTokens: number | undefined;
 
   constructor(options: AiSdkOptions) {
@@ -287,6 +290,7 @@ export class AiSdkClient implements ModelClient {
     this.#host = new URL(this.#baseUrl).host;
     this.#prices = options.prices;
     this.#effort = options.effort;
+    this.#headers = options.headers;
     this.contextTokens = options.contextTokens;
     this.#stream = options.stream ?? true;
     const totalMs = 15 * 60_000;
@@ -557,7 +561,9 @@ export class AiSdkClient implements ModelClient {
 
   #makeFetch(limits: Limits, state: { responded: boolean }): typeof fetch {
     return (async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
-      const response = await fetch(input, { ...init, redirect: "error" }); // Prevent leaking API keys on redirects.
+      const headers = new Headers(init?.headers);
+      for (const [name, value] of Object.entries(this.#headers ?? {})) headers.set(name, value);
+      const response = await fetch(input, { ...init, headers, redirect: "error" }); // Prevent leaking API keys on redirects.
       state.responded = true;
       if (!response.ok) {
         throw this.#httpError(response, await response.text());

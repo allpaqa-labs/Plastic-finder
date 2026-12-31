@@ -311,6 +311,7 @@ export async function scanCommand(context: CliContext, jobs: Jobs, dir: string, 
   const { deps, options, home, say, note } = context;
   const { budgetUsd } = parseLimits(options);
   const target = checkTarget(context, dir);
+  if (!parseRepository(target)) context.scanTarget = target;
   const connection = await readyConnection(context, open);
   mkdirSync(home, { recursive: true, mode: 0o700 });
   if (!(await consent(context, connection.destination))) return 2;

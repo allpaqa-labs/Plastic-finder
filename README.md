@@ -110,27 +110,33 @@ You can configure your provider and API key interactively via `/setting` → **P
 
 | Variable | Description |
 |---|---|
-| `DEEPSEEK_API_KEY` | API key for `api.deepseek.com` only. Overrides a saved DeepSeek key. |
-| `OPENAI_API_KEY` | API key for OpenAI. Overrides a saved OpenAI key. |
-| `ANTHROPIC_API_KEY` | API key for Anthropic. Overrides a saved Anthropic key. |
-| `GEMINI_API_KEY` | API key for Google Gemini (`GOOGLE_GENERATIVE_AI_API_KEY` also supported). Overrides a saved Gemini key. |
-| `PLASTIC_HOME` | Directory where runs and credentials are stored (default: `runs/`) |
+| `DEEPSEEK_API_KEY` | API key for DeepSeek. Used only when no key is saved for that origin. |
+| `OPENAI_API_KEY` | API key for OpenAI. Used only when no key is saved for that origin. |
+| `ANTHROPIC_API_KEY` | API key for Anthropic. Used only when no key is saved for that origin. |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | API key for Google Gemini. Also accepts `GEMINI_API_KEY`, then `GOOGLE_API_KEY`. Used only when no key is saved for that origin. |
+| `PLASTIC_HOME` | Directory where runs are stored (default: `runs/`) |
+| `XDG_CONFIG_HOME` | Base directory for the user config file (default: `~/.config`) |
+| `XDG_DATA_HOME` | Base directory for saved API keys (default: `~/.local/share`) |
 
 Custom endpoints do not use a global key variable. Declare the environment variable names in `plastic.config.json`.
 
 ### `plastic.config.json` (Optional)
 
-Place a `plastic.config.json` file in your working directory or the `Plastic-finder` root to override default settings:
+Plastic Finder merges config the way OpenCode does: user config first, then project files found by walking up from the current directory, then from a local scan target. A closer project file overrides a farther one. `plastic.config.jsonc` is read before `plastic.config.json` in the same folder, and comments and trailing commas are allowed.
+
+- User config: `$XDG_CONFIG_HOME/plastic-finder/plastic.config.json` or `~/.config/plastic-finder/plastic.config.json`
+- Project config: `plastic.config.json` or `plastic.config.jsonc` in the current directory or a parent, and in a local scan target or its parents
 
 | Key | Description |
 |---|---|
 | `provider` | Built-in provider name or `openai-compatible` (`openai-compatible` requires `baseUrl`) |
-| `baseUrl` | Custom API endpoint URL |
+| `baseUrl` | Custom API endpoint URL, used as written |
 | `env` | Ordered environment variable names that may supply a custom endpoint's API key |
 | `apiKey` | Environment reference only, such as `"{env:ACME_API_KEY}"`. Literal keys are rejected |
-| `model` | Default model ID |
-| `prices` | Token pricing (`HIT,MISS,OUTPUT` in USD per 1M tokens) |
-| `effort` | Reasoning effort (`low`, `medium`, `high`) |
+| `headers` | Extra request headers. Values may use `"{env:VAR}"` |
+| `model` | Default model ID, or `provider/model` such as `openai/gpt-6.2-sol` |
+| `prices` | Token pricing: `HIT,MISS,OUTPUT` or `{ "cacheHit", "cacheMiss", "output" }` in USD per 1M tokens |
+| `effort` | Reasoning effort (`low`, `high`, `max`) |
 | `contextTokens` | Model context window size |
 | `stream` | Set `false` to disable streaming responses |
 | `roles` | Per-role model overrides for `chief`, `mapper`, `hunter`, and `verifier`. A role may set its own `baseUrl`, `env`, and `apiKey` |
@@ -148,10 +154,11 @@ Example custom endpoint:
 }
 ```
 
-- Saved keys are stored in `runs/credentials.json` with `0600` permissions, scoped strictly to the origin they were entered for, and redacted from UI output, logs, and reports. Do not put a literal API key in `plastic.config.json`. Setting a provider env var does not ignore the credentials file: saved provider choice and keys for other origins still apply.
-- Connection precedence: CLI flags (`--provider`, `--model`, `--base-url`) → UI-selected provider → `plastic.config.json` → default DeepSeek (`deepseek-flash` at `https://api.deepseek.com`). Flags override only the fields they name; `--provider openai-compatible` keeps `baseUrl` from the config file when `--base-url` is omitted.
-- Built-in provider key precedence: that provider's environment variable → key saved for that origin. Overriding only `--base-url` or `baseUrl` for `deepseek`, `openai`, `anthropic`, or `google` keeps that provider's credentials.
-- Custom endpoint key precedence: first set variable in `env`, then `apiKey` `{env:VAR}`, then a key saved for that origin. `--base-url` with no config entry and no built-in `--provider` uses only a key saved for that origin. If nothing is found, the error names the expected environment variables or how to save a key.
+- Saved keys are stored in `$XDG_DATA_HOME/plastic-finder/credentials.json` (default `~/.local/share/plastic-finder/credentials.json`) with `0600` permissions, scoped to the origin they were entered for, and redacted from output. An existing `runs/credentials.json` is copied there once. Do not put a literal API key in config.
+- Connection precedence: CLI flags (`--provider`, `--model`, `--base-url`) → merged config → provider saved in the UI → default DeepSeek. Project config is not overridden by a provider previously saved in the UI. `--model` and config `model` accept `provider/model`.
+- Key precedence, matching OpenCode: a key saved for that origin → the provider or config environment variable. In CI, set `XDG_DATA_HOME` to an empty directory so a saved developer key cannot override the environment variable.
+- Overriding only `--base-url` or `baseUrl` for a built-in provider keeps that provider's credentials. Custom endpoints use config `env`, then `apiKey` `{env:VAR}`, then a saved origin key. `--base-url` with no config entry uses only a saved origin key.
+- Base URLs are sent as written, except trailing slashes are ignored when comparing endpoints. Plastic Finder does not read `OPENAI_BASE_URL`; OpenCode's OpenAI provider also uses a fixed default and changes the URL only through config `baseURL`.
 
 ---
 

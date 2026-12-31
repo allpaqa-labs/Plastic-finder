@@ -41,7 +41,7 @@ function setup(options: { env?: CliDeps["env"]; config?: object; runScan?: RunSc
   const target = join(base, "target");
   const home = join(base, "home");
   mkdirSync(target, { recursive: true });
-  const file = join(home, "credentials.json");
+  const file = join(base, "xdg-data", "plastic-finder", "credentials.json");
   const config = (value: object) => writeFileSync(join(base, "plastic.config.json"), JSON.stringify(value));
   if (options.config) config(options.config);
   const state = { out: "", err: "", answer: "y\n", asked: 0, scans: 0, sent: [] as Array<Parameters<CliDeps["createModel"]>[0]> };
@@ -54,7 +54,7 @@ function setup(options: { env?: CliDeps["env"]; config?: object; runScan?: RunSc
     state.asked++;
     setImmediate(() => stdin.write(state.answer));
   });
-  const env: CliDeps["env"] = { NO_COLOR: "1", PLASTIC_HOME: home, ...options.env };
+  const env: CliDeps["env"] = { NO_COLOR: "1", PLASTIC_HOME: home, HOME: base, XDG_DATA_HOME: join(base, "xdg-data"), XDG_CONFIG_HOME: join(base, "xdg-config"), ...options.env };
   const deps: CliDeps = {
     env, cwd: base, projectRoot: base, stdin, stdout, stderr,
     createModel: (o) => (state.sent.push(o), new ScriptedModel(() => ({}))),
@@ -96,7 +96,7 @@ function setup(options: { env?: CliDeps["env"]; config?: object; runScan?: RunSc
   };
   const saved = () => JSON.parse(readFileSync(file, "utf8")) as { provider?: unknown; keys: Record<string, string> };
   const save = (value: unknown, mode = 0o600) => {
-    mkdirSync(home, { recursive: true });
+    mkdirSync(join(base, "xdg-data", "plastic-finder"), { recursive: true });
     writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value), { mode });
     chmodSync(file, mode);
   };
@@ -144,7 +144,7 @@ test("初めて開くと設定から始まり、接続先を選んで貼り付�
   await s.when(/provider and API key are set[^]*▌ Scan this folder/, "\x03", "\x03");
   assert.equal(await done, 0);
   assert.deepEqual(s.saved(), { provider: "deepseek", keys: { [DEEPSEEK]: FAKE } });
-  assert.deepEqual([s.file, s.home].map((p) => statSync(p).mode & 0o777), [0o600, 0o700]);
+  assert.deepEqual([s.file, join(s.base, "xdg-data", "plastic-finder")].map((p) => statSync(p).mode & 0o777), [0o600, 0o700]);
   assert.ok(!existsSync(join(s.home, "consent.json")));
   s.clean(FAKE);
   done = s.cli();
@@ -307,20 +307,21 @@ test("緩い権限のファイルやリンクがあっても、本人だけが�
   const enter = (source: ResultsSource) => send(openSetup(starting(source)), "\r", FAKE, "\r");
   const loose = setup();
   loose.save({ keys: { "https://old.example": OTHER } }, 0o666);
-  chmodSync(loose.home, 0o755);
+  const looseDir = join(loose.base, "xdg-data", "plastic-finder");
+  chmodSync(looseDir, 0o755);
   await withSource(loose, [], enter);
-  assert.deepEqual([loose.file, loose.home].map((p) => statSync(p).mode & 0o777), [0o600, 0o755]);
+  assert.deepEqual([loose.file, looseDir].map((p) => statSync(p).mode & 0o777), [0o600, 0o755]);
   assert.deepEqual(loose.saved().keys, { "https://old.example": OTHER, [DEEPSEEK]: FAKE });
 
   const linked = setup();
   const outside = join(linked.base, "outside.json");
   writeFileSync(outside, "{}");
-  mkdirSync(linked.home);
+  mkdirSync(join(linked.base, "xdg-data", "plastic-finder"), { recursive: true });
   symlinkSync(outside, linked.file);
   await withSource(linked, [], enter);
   assert.equal(readFileSync(outside, "utf8"), "{}");
   assert.equal(linked.saved().keys[DEEPSEEK], FAKE);
-  for (const s of [loose, linked]) assert.deepEqual(readdirSync(s.home).filter((n) => n.includes("tmp")), []);
+  for (const s of [loose, linked]) assert.deepEqual(readdirSync(join(s.base, "xdg-data", "plastic-finder")).filter((n) => n.includes("tmp")), []);
 });
 
 test("保存できなければ知らせ、このプロセスの間だけ使う", async () => {
@@ -332,7 +333,7 @@ test("保存できなければ知らせ、このプロセスの間だけ使う",
     assert.match(show(send(at, ..."/setting\r")), /Provider and API key\s+API key set/);
     assert.equal(source.consent()?.host, "api.deepseek.com");
   });
-  assert.deepEqual(readdirSync(s.home), ["credentials.json"]);
+  assert.equal(statSync(s.file).isDirectory(), true);
   const done = s.cli("scan", "target");
   await s.when(/Which AI provider/, "\r", paste(FAKE), "\r");
   await s.when(/Scan finished/, "\x03", "\x03");
@@ -364,10 +365,10 @@ test("環境変数のキーは、その接続先の保存キーより優先し�
   const before = readFileSync(s.file, "utf8");
   assert.equal(await withSource(s, [], (source) => {
     assert.equal(source.provider!.needed(), false);
-    // Saved provider wins over plastic.config.json even when DEEPSEEK_API_KEY is set.
-    assert.equal(source.connection, "deepseek-flash via api.deepseek.com");
+    // Project config wins over a provider saved in the UI. The saved origin key wins over the env var.
+    assert.equal(source.connection, "cfg-model via router.example");
     const at = send(starting(source), ..."/setting\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down);
-    assert.match(show(at), /▌ Provider and API key\s+DEEPSEEK_API_KEY/);
+    assert.match(show(at), /▌ Provider and API key\s+API key set/);
     assert.ok(send(at, "\r").setup);
     assert.ok(!show(at).includes(OTHER));
   }), 0);
@@ -377,10 +378,10 @@ test("環境変数のキーは、その接続先の保存キーより優先し�
   assert.match(s.state.err, /No API key is saved for any\.example/);
   s.save({ provider: "deepseek", keys: { [DEEPSEEK]: FAKE, "https://router.example": FAKE, "https://any.example": OTHER } });
   assert.equal(await s.cli("scan", "target", "--yes", "--plain", "--base-url", "https://any.example", "--prices", "1,1,1"), 0);
-  assert.deepEqual(s.state.sent.map((o) => [o.apiKey, o.baseUrl]), [[OTHER, undefined], [OTHER, "https://any.example"]]);
+  assert.deepEqual(s.state.sent.map((o) => [o.apiKey, o.baseUrl]), [[FAKE, CONFIG.baseUrl], [OTHER, "https://any.example"]]);
   s.deps.env.DEEPSEEK_API_KEY = "  ";
   assert.equal(await s.cli("scan", "target", "--yes", "--plain"), 0);
-  assert.deepEqual(s.state.sent.at(-1), { apiKey: FAKE });
+  assert.equal(s.state.sent.at(-1)!.apiKey, FAKE);
 });
 
 test("キーは、入力した接続先のほかには送らない", async () => {
@@ -407,12 +408,12 @@ test("キーは、入力した接続先のほかには送らない", async () =>
   assert.deepEqual(s.saved(), { provider: "config", keys: { "https://router.example": FAKE, "https://second.example": OTHER } });
 });
 
-test("保存した接続先は、設定ファイルより優先し、引数には譲る。設定ファイルの接続先は写しを持たない", async () => {
+test("設定ファイルの接続先は、画面で保存したプロバイダーより優先し、引数には譲る", async () => {
   const s = setup({ config: CONFIG });
   s.save({ provider: "deepseek", keys: { [DEEPSEEK]: FAKE, "https://router.example": OTHER } });
   const scan = async (...argv: string[]) => (assert.equal(await s.cli("scan", "target", "--yes", "--plain", ...argv), 0), s.state.sent.pop());
-  assert.deepEqual(await scan(), { apiKey: FAKE });
   const fromFile = { ...CONFIG, apiKey: OTHER, prices: { cacheHit: 0.1, cacheMiss: 1, output: 2 } };
+  assert.deepEqual(await scan(), fromFile);
   assert.deepEqual(await scan("--base-url", CONFIG.baseUrl), fromFile);
   s.save({ provider: "config", keys: { "https://router.example": OTHER } });
   assert.deepEqual(await scan(), fromFile);
@@ -480,7 +481,7 @@ test("/setting から開き直してキーと接続先を変えられ、接続�
     assert.equal(s.saved().keys["https://router.example"], FAKE);
     at = send(at, "\r", "\r", OTHER, "\r", "\r", KEY.down, "\r", FAKE, "\r");
     assert.deepEqual(s.saved(), { provider: "deepseek", keys: { "https://router.example": OTHER, [DEEPSEEK]: FAKE } });
-    assert.equal(source.connection, "deepseek-flash via api.deepseek.com");
+    assert.equal(source.connection, "cfg-model via router.example");
     // Switching back to a provider with a saved key does not re-prompt; clicking also opens setup
     const row = show(at).split("\n").findIndex((l) => l.includes("Provider and API key"));
     at = send(at, `\x1b[<0;${Math.floor(at.w / 2)};${row + 1}M`);

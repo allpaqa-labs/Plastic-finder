@@ -1,6 +1,7 @@
 // Model destination, pricing, and send consent. Shared by scan and verify.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import type { AgentInfo } from "../contracts.ts";
@@ -57,23 +58,31 @@ function parseProvider(value: string | undefined): ProviderKind | undefined {
 
 /**
  * Resolves destination and model in precedence order:
- * CLI flags (--provider / --model / --base-url) > UI-selected provider > plastic.config.json.
- * Lower-precedence fields are merged when they still apply (for example `--provider openai-compatible` keeps a config baseUrl).
+ * CLI flags > merged config (project over global) > UI-selected provider > DeepSeek default.
+ * A provider saved in the UI does not override project config.
  * `base` holds the matching destination's defaults.
  */
-export function choose({ deps, options, credentials: { provider = "config" } }: CliContext) {
-  const config = loadConfig(deps.projectRoot, deps.cwd);
-  const cliProvider = parseProvider(options.provider);
+export function choose({ deps, options, credentials: { provider: saved = "config" }, scanTarget }: CliContext) {
+  const config = loadConfig(deps.env, deps.cwd, scanTarget);
+  const cliModel = splitModelId(options.model);
+  const configModel = splitModelId(config.model);
+  if (cliModel.provider && options.provider && cliModel.provider !== options.provider) {
+    throw new UsageError(`--model provider ${cliModel.provider} does not match --provider ${options.provider}.`);
+  }
+  const cliProvider = parseProvider(options.provider ?? cliModel.provider);
+  const configHasDestination = config.provider !== undefined || config.baseUrl !== undefined || config.model !== undefined;
+  const provider = configHasDestination ? "config" : saved;
+  const modelFlag = cliModel.model ?? (cliModel.provider ? undefined : options.model);
   const chosen: Defaults = cliProvider
     ? cliProvider === "openai-compatible"
       ? { ...config, provider: "openai-compatible" }
-      : builtInDefaults(cliProvider, options.model)
+      : builtInDefaults(cliProvider, modelFlag ?? (configModel.provider === cliProvider ? configModel.model : undefined))
     : provider === "config"
-      ? withOfficialUrl(config)
+      ? withOfficialUrl({ ...config, ...(configModel.model && { model: configModel.model }), ...(configModel.provider && !config.provider && { provider: configModel.provider }) })
       : typeof provider === "string"
-        ? builtInDefaults(provider, options.model)
+        ? builtInDefaults(provider, modelFlag)
         : "provider" in provider
-          ? builtInDefaults(provider.provider, options.model ?? provider.model)
+          ? builtInDefaults(provider.provider, modelFlag ?? provider.model)
           : provider;
   const selectedProvider = cliProvider ?? chosen.provider;
   const baseUrl = options["base-url"] ?? chosen.baseUrl;
@@ -82,9 +91,10 @@ export function choose({ deps, options, credentials: { provider = "config" } }: 
   }
   // Model names differ across endpoints, so do not reuse another endpoint's model when overridden by flag.
   const configResolved = withOfficialUrl(config);
-  const base: Defaults = [chosen, configResolved].find((d) => d.baseUrl === baseUrl) ?? {};
+  const base: Defaults = [chosen, configResolved].find((d) => sameBaseUrl(d.baseUrl, baseUrl) || (d.baseUrl === undefined && baseUrl === undefined)) ?? {};
   const resolvedProvider = cliProvider ?? base.provider ?? selectedProvider;
-  return { config, base, baseUrl, modelName: options.model ?? base.model, provider: resolvedProvider };
+  const modelName = modelFlag ?? base.model;
+  return { config, base, baseUrl, modelName, provider: resolvedProvider };
 }
 
 /** Display label for the model and destination. Returns "" on config errors, which are surfaced when starting a scan. */
@@ -102,7 +112,7 @@ export function resolveConnection(context: CliContext): Connection {
   const { options, credentials } = context;
   const { base, baseUrl, modelName, provider } = choose(context);
   // Built-in prices and options apply only to their matching endpoint and model; ignore them when overridden by flags.
-  const asChosen = baseUrl === base.baseUrl && modelName === base.model;
+  const asChosen = sameBaseUrl(baseUrl, base.baseUrl) && modelName === base.model;
   const priceText = options.prices ?? (asChosen ? base.prices : undefined);
   const destination = parseBaseUrl(baseUrl);
   const prices = priceText === undefined ? undefined : parsePrices(priceText);
@@ -134,13 +144,14 @@ export function resolveConnection(context: CliContext): Connection {
       ...(asChosen && base.stream !== undefined && { stream: base.stream }),
       ...(asChosen && base.effort && { effort: base.effort }),
       ...(asChosen && base.contextTokens && { contextTokens: base.contextTokens }),
+      ...(resolveHeaders(base.headers, context.deps.env) && { headers: resolveHeaders(base.headers, context.deps.env) }),
     },
     ...(roleModels && { roleModels }),
   };
 }
 
 function resolveRoleModels(
-  { credentials }: CliContext,
+  { credentials, deps }: CliContext,
   base: Defaults,
   defaultDestination: URL,
   defaultKey: string,
@@ -185,6 +196,7 @@ function resolveRoleModels(
       ...((cfg.stream ?? inherited.stream) !== undefined && { stream: cfg.stream ?? inherited.stream }),
       ...(cfg.effort && { effort: cfg.effort }),
       ...(cfg.contextTokens && { contextTokens: cfg.contextTokens }),
+      ...(resolveHeaders(cfg.headers ?? base.headers, deps.env) && { headers: resolveHeaders(cfg.headers ?? base.headers, deps.env) }),
     };
   }
   return Object.keys(resolved).length > 0 ? resolved : undefined;
@@ -271,18 +283,25 @@ export function connect(
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ENV_REF = /^\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/;
 
+const pricesSchema = z.union([
+  z.string(),
+  z.strictObject({ cacheHit: z.number().positive(), cacheMiss: z.number().positive(), output: z.number().positive() }),
+]);
+
 const credentialFields = {
   /** Ordered environment variable names that may supply this custom endpoint's API key. */
   env: z.array(z.string().regex(ENV_NAME, "env entries must be environment variable names")).min(1).optional(),
   /** Environment reference only, for example "{env:ACME_API_KEY}". Literal secrets are rejected. */
   apiKey: z.string().regex(ENV_REF, 'apiKey must be an environment reference such as "{env:ACME_API_KEY}", not a literal key').optional(),
+  /** Extra request headers. Values may contain "{env:VAR}". */
+  headers: z.record(z.string(), z.string()).optional(),
 };
 
 const roleConfigSchema = z.strictObject({
   provider: z.enum(PROVIDER_KINDS).optional(),
   baseUrl: z.string().optional(),
   model: z.string().min(1).optional(),
-  prices: z.string().optional(),
+  prices: pricesSchema.optional(),
   effort: z.enum(["low", "high", "max"]).optional(),
   stream: z.boolean().optional(),
   contextTokens: z.int().min(64_000).optional(),
@@ -293,7 +312,7 @@ const configSchema = z.strictObject({
   provider: z.enum(PROVIDER_KINDS).optional(),
   baseUrl: z.string().optional(),
   model: z.string().min(1).optional(),
-  prices: z.string().optional(),
+  prices: pricesSchema.optional(),
   effort: z.enum(["low", "high", "max"]).optional(),
   stream: z.boolean().optional(),
   contextTokens: z.int().min(64_000).optional(),
@@ -318,17 +337,125 @@ export function configEnvNames(source: { env?: readonly string[]; apiKey?: strin
 
 export type Defaults = z.output<typeof configSchema>;
 
-/** Endpoint, model, and pricing defaults. Prefers plastic.config.json in cwd, falling back to plastic-finder's root. */
-export function loadConfig(projectRoot: string, cwd?: string): Defaults {
-  const candidates = [...new Set([...(cwd ? [join(cwd, "plastic.config.json")] : []), join(projectRoot, "plastic.config.json")])];
-  const path = candidates.find((p) => existsSync(p));
-  if (!path) return {};
+/** Strip JSONC comments and trailing commas so config files can match OpenCode's JSONC support. */
+export function parseJsonc(text: string): unknown {
+  let out = "";
+  let i = 0;
+  let quote = "";
+  while (i < text.length) {
+    const c = text[i]!;
+    if (quote) {
+      out += c;
+      if (c === "\\" && i + 1 < text.length) out += text[++i];
+      else if (c === quote) quote = "";
+      i++;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      out += c;
+      i++;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return JSON.parse(out.replace(/,\s*([}\]])/g, "$1"));
+}
+
+function configIn(dir: string): string | undefined {
+  for (const name of ["plastic.config.jsonc", "plastic.config.json"]) {
+    const path = join(dir, name);
+    if (existsSync(path)) return path;
+  }
+  return undefined;
+}
+
+/** Config files from start up to the filesystem root, farthest first. */
+function walkConfigs(start: string): string[] {
+  const found: string[] = [];
+  let dir = resolve(start);
+  for (;;) {
+    const path = configIn(dir);
+    if (path) found.push(path);
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return found.reverse();
+}
+
+function readConfigFile(path: string): Defaults {
   try {
-    return configSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+    return configSchema.parse(parseJsonc(readFileSync(path, "utf8")));
   } catch (error) {
     const reason = error instanceof z.ZodError ? z.prettifyError(error) : t("cannot be read as JSON");
     throw new UsageError(t("Error in plastic.config.json: {0}", oneLine(reason, 500)));
   }
+}
+
+function mergeConfig(base: Defaults, over: Defaults): Defaults {
+  const roles = base.roles || over.roles ? { ...base.roles, ...over.roles } : undefined;
+  return { ...base, ...over, ...(roles && { roles }) };
+}
+
+export function xdgConfigDir(env: Record<string, string | undefined>): string {
+  return join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "plastic-finder");
+}
+
+export function xdgDataDir(env: Record<string, string | undefined>): string {
+  return join(env.XDG_DATA_HOME || join(env.HOME || homedir(), ".local", "share"), "plastic-finder");
+}
+
+/**
+ * Global XDG config, then configs found by walking up from cwd, then from a local scan target.
+ * Later files override earlier ones. plastic.config.jsonc wins over plastic.config.json in the same folder.
+ */
+export function loadConfig(env: Record<string, string | undefined>, cwd: string, target?: string): Defaults {
+  const paths = [configIn(xdgConfigDir(env)), ...walkConfigs(cwd), ...(target ? walkConfigs(target) : [])].filter((path): path is string => Boolean(path));
+  let merged: Defaults = {};
+  for (const path of [...new Set(paths)]) merged = mergeConfig(merged, readConfigFile(path));
+  return merged;
+}
+
+/** Compare base URLs without treating a trailing slash as a different endpoint. The URL itself is otherwise used as written. */
+export function sameBaseUrl(a: string | undefined, b: string | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  const norm = (value: string) => {
+    const url = URL.parse(value);
+    if (!url) return value.replace(/\/+$/, "");
+    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+  };
+  return norm(a) === norm(b);
+}
+
+const PROVIDER_PREFIX = /^(deepseek|openai|anthropic|google|openai-compatible)\/(.+)$/;
+
+/** Accept OpenCode-style provider/model IDs. */
+export function splitModelId(model: string | undefined): { provider?: ProviderKind; model?: string } {
+  if (!model) return {};
+  const match = PROVIDER_PREFIX.exec(model);
+  if (!match) return { model };
+  return { provider: match[1] as ProviderKind, model: match[2] };
+}
+
+export function resolveHeaders(headers: Record<string, string> | undefined, env: Record<string, string | undefined>): Record<string, string> | undefined {
+  if (!headers) return undefined;
+  const resolved: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    resolved[name] = value.replace(/\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, key: string) => env[key] ?? "");
+  }
+  return resolved;
 }
 
 function isLoopback({ hostname }: URL): boolean {
@@ -336,7 +463,11 @@ function isLoopback({ hostname }: URL): boolean {
 }
 
 /** `name` labels the input field in error messages. */
-export function parsePrices(text: string, name = "--prices"): Prices {
+export function parsePrices(text: string | Prices, name = "--prices"): Prices {
+  if (typeof text !== "string") {
+    if (text.cacheHit > 0 && text.cacheMiss > 0 && text.output > 0) return text;
+    throw new UsageError(t("{0} must be three positive numbers separated by commas, in the order HIT,MISS,OUTPUT.", name));
+  }
   const values = text.split(",").map(Number);
   if (values.length !== 3 || !values.every((v) => v > 0 && Number.isFinite(v))) {
     throw new UsageError(t("{0} must be three positive numbers separated by commas, in the order HIT,MISS,OUTPUT.", name));

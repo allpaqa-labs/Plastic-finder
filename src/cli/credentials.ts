@@ -1,5 +1,5 @@
 // Provider selection and API keys entered in the UI. Keys are scoped to the origin they were entered for.
-import { mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { t } from "../i18n/index.ts";
@@ -8,7 +8,7 @@ import { oneLine } from "../report/text.ts";
 import type { ModelMenu } from "../ui/ask.ts";
 import type { Opening } from "../ui/index.ts";
 import type { ProviderChoice, ProviderSettings } from "../ui/setup.ts";
-import { builtInDefaults, choose, credentialLookup, type Connection, type Defaults, MissingKeyError, parseBaseUrl, parsePrices, resolveConnection, withOfficialUrl } from "./connection.ts";
+import { builtInDefaults, choose, credentialLookup, type Connection, type Defaults, MissingKeyError, parseBaseUrl, parsePrices, resolveConnection, withOfficialUrl, xdgDataDir } from "./connection.ts";
 import { type CliContext, message, replaceFile, UsageError } from "./context.ts";
 
 /** Selected destination. "config" references plastic.config.json (without copying it); other variants use built-in defaults. */
@@ -60,7 +60,7 @@ const ENV_KEYS: Readonly<Record<Exclude<ProviderKind, "openai-compatible">, read
   deepseek: ["DEEPSEEK_API_KEY"],
   openai: ["OPENAI_API_KEY"],
   anthropic: ["ANTHROPIC_API_KEY"],
-  google: ["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"],
+  google: ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"],
 };
 
 const savedSchema = z.object({
@@ -94,14 +94,20 @@ export class Credentials {
   /** All keys seen in this process. Never removed, because in-flight jobs may still hold older keys. */
   readonly #secrets = new Set<string>();
 
-  constructor(home: string, env: Record<string, string | undefined>) {
-    this.path = join(home, "credentials.json");
+  constructor(home: string, env: Record<string, string | undefined>, dataDir = xdgDataDir(env)) {
+    this.path = join(dataDir, "credentials.json");
     this.#env = env;
-    for (const name of ["DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"]) {
+    for (const name of ["DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE_API_KEY"]) {
       const value = env[name]?.trim() ?? "";
       if (value) this.#secrets.add(value);
     }
-    // Always load saved credentials. An env key overrides only the destination it belongs to.
+    // One-time migration from the old runs/credentials.json location.
+    const legacy = join(home, "credentials.json");
+    if (!existsSync(this.path) && existsSync(legacy)) {
+      mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      copyFileSync(legacy, this.path);
+    }
+    // Saved keys win over environment variables, matching OpenCode.
     this.#saved = this.#load();
   }
 
@@ -144,20 +150,22 @@ export class Credentials {
   #resolve({ origin, hostname }: URL, lookup: KeyLookup): { key: string; env: string } {
     const host = hostname.toLowerCase();
     const hostProvider = HOST_PROVIDER[host];
+    const saved = this.#saved.keys[origin];
+    if (saved) return { key: saved, env: "" };
     if (hostProvider) {
       const env = this.#envValue(ENV_KEYS[hostProvider]);
       if (env) return { key: env.value, env: env.name };
-      return { key: this.#saved.keys[origin] ?? "", env: "" };
+      return { key: "", env: "" };
     }
     const provider = lookup.provider;
     if (provider === "deepseek" || provider === "openai" || provider === "anthropic" || provider === "google") {
       const env = this.#envValue(ENV_KEYS[provider]);
       if (env) return { key: env.value, env: env.name };
-      return { key: this.#saved.keys[origin] ?? "", env: "" };
+      return { key: "", env: "" };
     }
     const env = this.#envValue(lookup.envNames ?? []);
     if (env) return { key: env.value, env: env.name };
-    return { key: this.#saved.keys[origin] ?? "", env: "" };
+    return { key: "", env: "" };
   }
 
   /** Preserves the current provider when `provider` is omitted, and preserves existing keys when `key` is empty. */

@@ -38,7 +38,7 @@ export interface CliDeps {
   stdin: NodeJS.ReadableStream & { isTTY?: boolean };
   stdout: NodeJS.WritableStream & { isTTY?: boolean };
   stderr: NodeJS.WritableStream;
-  createModel: (options: { provider?: ProviderKind; apiKey: string; model?: string; baseUrl?: string; prices?: Prices; effort?: Effort; contextTokens?: number; stream?: boolean }) => ModelClient;
+  createModel: (options: { provider?: ProviderKind; apiKey: string; model?: string; baseUrl?: string; prices?: Prices; effort?: Effort; contextTokens?: number; stream?: boolean; headers?: Record<string, string> }) => ModelClient;
   /** Loaded lazily only when starting a scan or verification (brings in VM dependencies). */
   loadScanParts: () => Promise<ScanParts>;
   /** Opens the TUI. Starts on the run list when `opening` is omitted. */

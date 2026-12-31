@@ -42,6 +42,8 @@ export interface CliContext {
   redact: <T>(value: T) => T;
   say: (text: string) => void;
   note: (text: string) => void;
+  /** Local folder being scanned. Used to walk up for plastic.config.json. */
+  scanTarget?: string;
 }
 
 export function parseLimits(options: CliOptions): { budgetUsd: number; maxParallel: number } {
