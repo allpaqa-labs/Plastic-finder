@@ -287,6 +287,10 @@ function render(report: ScanReport): string {
     out.push(rt("- Cost of later verification: {0}", usd(later)), rt("- Total cost: {0}", usd(Number(report.cost.spentUsd) + later)));
   }
   out.push(modelsLine(report.models));
+  if (report.effort) {
+    const parts = Object.entries(report.effort).map(([level, row]) => `${level} ${row.calls} calls / ${row.outputTokens} output tokens / $${row.costUsd.toFixed(4)}`);
+    out.push(rt("- Effort: {0}", parts.join("; ") || rt("none")));
+  }
   return `${out.join("\n")}\n`;
 }
 

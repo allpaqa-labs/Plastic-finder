@@ -5,6 +5,7 @@ import type { ChildSpec } from "../engine/coordinator.ts";
 import { defineTool, type Tool, ToolFailure } from "../engine/tools.ts";
 import { checkPlace, endedText, ends, overviewRead, overviewSection, programInput, runnerExec, runnerNotes, setupNotes } from "./common.ts";
 import { ReadLog } from "./coverage.ts";
+import { severeClaim, workerIntensity } from "./effort.ts";
 import { normalizeScanMode, SCAN_MODES } from "./mode.ts";
 import type { CandidateState, VerifierHost } from "./state.ts";
 import { clip, languageRule, PRECONDITION_RULE, SEVERITY_RULE, showPath, UNTRUSTED_RULE, untrusted } from "./text.ts";
@@ -211,7 +212,13 @@ export function verifierSpec(state: VerifierHost, c: CandidateState, budget: Bud
       candidateClose(state, c, reads),
     ],
     budget,
-    intensity: () => modeProfile.verifierIntensity(delivered.includes(candidate.file, from, to)),
+    intensity: workerIntensity({
+      mode: normalizeScanMode(state.mode),
+      riskWeight: 5,
+      readyToJudge: () => delivered.includes(candidate.file, from, to),
+      progress: () => delivered.readLines(state.files.get(candidate.file)),
+      forceDeep: c.attempts > 1 || severeClaim(candidate.severity),
+    }),
     maxTokens: 16_000,
     minTokens: 8_192,
     maxTurns: modeProfile.verifierMaxTurns,

@@ -454,6 +454,7 @@ export const TEXTS = [
   "Control code (succeeds with normal input)",
   "Actual output",
   "- Models that responded: {0}",
+  "- Effort: {0}",
   "- Started: {0} / finished: {1}",
   "Candidates concluded: {0}",
   "- Cost: {0} (limit {1})",

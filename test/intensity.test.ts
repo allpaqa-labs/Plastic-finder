@@ -32,13 +32,10 @@ test("組み込みプロバイダーは intensity ごとに別の値を使う", 
   assert.equal(vendorValue("google", "gemini-4-carbon", "high"), "high");
 });
 
-test("chief は quick と standard で high、deep でそのモデルの上限を使う", () => {
+test("chief はどのモードでも high を使う", () => {
   assert.equal(SCAN_MODES.quick.chiefIntensity, "high");
   assert.equal(SCAN_MODES.standard.chiefIntensity, "high");
-  assert.equal(SCAN_MODES.deep.chiefIntensity, "deep");
-  assert.equal(SCAN_MODES.deep.hunterIntensity(false), "deep");
-  assert.equal(SCAN_MODES.deep.verifierIntensity(false), "deep");
-  assert.equal(SCAN_MODES.quick.hunterIntensity(true), "light");
-  assert.equal(SCAN_MODES.standard.hunterIntensity(false), "light");
-  assert.equal(SCAN_MODES.standard.hunterIntensity(true), "normal");
+  assert.equal(SCAN_MODES.deep.chiefIntensity, "high");
+  assert.equal(SCAN_MODES.quick.workerCeiling, "normal");
+  assert.equal(SCAN_MODES.deep.workerJudge, "deep");
 });

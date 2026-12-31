@@ -10,6 +10,7 @@ import type { ScanMode } from "../contracts.ts";
 import type { ScanModeProfile } from "./mode.ts";
 import type { ScanState, UnitState } from "./state.ts";
 import { clip, languageRule, listSome, PRECONDITION_RULE, SEVERITY_RULE, showPath, UNTRUSTED_RULE, untrusted, writtenIn } from "./text.ts";
+import { workerIntensity } from "./effort.ts";
 import { workspaceTools } from "./workspace.ts";
 
 const MAX_CANDIDATES = 20;
@@ -227,8 +228,12 @@ function hunterSpec(state: ScanState, unit: UnitState, own: ReadLog, budget: Bud
       finish,
     ],
     budget,
-    // Switch reasoning intensity per mode: faster pacing while reading, deeper scrutiny once coverage is sufficient.
-    intensity: () => state.modeProfile.hunterIntensity(state.checkUnit(unit, delivered).enough),
+    intensity: workerIntensity({
+      mode: state.mode,
+      riskWeight: unit.unit.riskWeight,
+      readyToJudge: () => state.checkUnit(unit, delivered).enough,
+      progress: () => unit.files.reduce((sum, file) => sum + delivered.readLines(file), 0) + mine.size,
+    }),
     maxTokens: 16_000,
     minTokens: 8_192,
     maxTurns: state.modeProfile.hunterMaxTurns(unit.files.length),

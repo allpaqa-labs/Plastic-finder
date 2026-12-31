@@ -100,8 +100,17 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
     activity: (id, text) => emit({ type: "activity", id, text }),
     cost: (spentUsd) => emit({ type: "cost", spentUsd }),
   });
+  const effort: NonNullable<ScanReport["effort"]> = { ...(resumeFrom?.effort ?? {}) };
   const onEvent = (event: EngineEvent) => {
-    if (event.type === "model_replied") models.add(event.response.model);
+    if (event.type === "model_replied") {
+      models.add(event.response.model);
+      const row = effort[event.intensity] ?? { calls: 0, outputTokens: 0, costUsd: 0 };
+      effort[event.intensity] = {
+        calls: row.calls + 1,
+        outputTokens: row.outputTokens + event.response.usage.outputTokens,
+        costUsd: row.costUsd + event.response.costUsd,
+      };
+    }
     record(() => store.appendEvent(runId, event));
     if (event.type === "agent_started") emit({ type: "agent_started", agent: { id: event.agentId, role: event.role, subject: event.subject } });
     watch(event);
@@ -210,6 +219,7 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
       models: [...models],
       language,
       mode,
+      effort: structuredClone(effort),
       ...(resumeFrom?.verifications && { verifications: resumeFrom.verifications }),
       ...(resumeFrom?.origin && { origin: resumeFrom.origin }),
       ...(resumeFrom?.instructions?.length && { instructions: resumeFrom.instructions }),

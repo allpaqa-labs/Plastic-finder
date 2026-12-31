@@ -154,16 +154,22 @@ Reasoning effort is not a config key. A config file that still contains `effort`
 - Anthropic effort is sent with adaptive thinking. Built-in Claude 5.x models support `low`, `high`, and `max`. [Effort](https://platform.claude.com/docs/en/build-with-claude/effort).
 - Gemini thinking levels differ by model. Neon and Hydrogen support `xhigh`. Carbon and 3.8 Flash stop at `high`. [Gemini thinking](https://ai.google.dev/gemini-api/docs/thinking).
 
-| Mode and phase | Intensity |
+| Role and phase | Intensity |
 |---|---|
-| Mapper | `light` |
-| Quick and standard: chief, every phase including dispatch and wait | `high` |
-| Quick: hunter | `light` |
-| Quick: verifier after reading the target lines | `normal` |
-| Standard: hunter after coverage, verifier after reading | `normal` |
-| Standard: hunter before coverage, verifier before reading | `light` |
-| Deep: chief, hunter, verifier | `deep` |
+| Chief, every mode and phase | `high` |
+| Worker navigation, before the required reading is delivered | mode navigate, then risk adjustment |
+| Worker judgment, after the required reading is delivered | mode judge, then risk adjustment |
+| Quick worker ceiling | `normal` |
+| Standard and deep worker ceiling | `deep` |
+| Verifier retry, or a critical/high claim | `deep` from the start of that attempt |
+| After 3 turns with no new coverage or candidates | one level up, once |
 | After a truncated response | `light` |
+
+Quick workers navigate at `light` and judge at `normal`. Standard is the same, and may escalate to `deep`. Deep workers navigate at `normal` and judge at `deep`. A `riskWeight` below 4 lowers the level by one; 7 or higher raises it by one, within the mode ceiling.
+
+Effort is chosen before the call, so the next tool is unknown. A turn stays at the navigation level while required reading is still outstanding. After those reads are delivered, the next turn is treated as a judgment turn. A model that judges earlier does so at the navigation level.
+
+`report.json` records `effort` with calls, output tokens, and cost per intensity. Compare two runs with `node --disable-warning=ExperimentalWarning evals/effort.ts runs/<old>/report.json runs/<new>/report.json`. Score seeded bugs with `npm run eval:score`.
 
 `high` always sends the vendor's literal `high`. On Gemini Carbon and 3.8 Flash that differs from hunter/verifier `normal`, which sends `medium`.
 

@@ -56,7 +56,7 @@ export interface AgentOutcome {
 
 export type EngineEvent =
   | { type: "agent_started"; agentId: string; role: AgentInfo["role"]; subject: string; task: string }
-  | { type: "model_replied"; agentId: string; response: ModelResponse }
+  | { type: "model_replied"; agentId: string; response: ModelResponse; intensity: Intensity }
   | { type: "model_retry"; agentId: string; reason: string; attempt: number }
   | { type: "tool_finished"; agentId: string; tool: string; arguments: string; ok: boolean; content: string }
   | { type: "agent_ended"; agentId: string; outcome: AgentOutcome };
@@ -168,8 +168,9 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
       await deps.gate?.pass(signal);
       turns++;
       let response: ModelResponse;
+      let intensity: Intensity;
       try {
-        response = await callModel(spec, effectiveDeps, messages, toolSpecs, estimate, truncations, { turns, lastTools }, cost, signal);
+        ({ response, intensity } = await callModel(spec, effectiveDeps, messages, toolSpecs, estimate, truncations, { turns, lastTools }, cost, signal));
       } catch (error) {
         if (!spec.refill || !(error instanceof BudgetExceededError)) throw error;
         const more = await spec.refill(signal);
@@ -178,7 +179,7 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
         turns--;
         continue;
       }
-      onEvent?.({ type: "model_replied", agentId: spec.id, response });
+      onEvent?.({ type: "model_replied", agentId: spec.id, response, intensity });
       messages.push(response.message);
       estimate.observe(response, messages);
       if (response.stop === "filtered") return await giveUp("filtered", rt("The response was blocked by the model's content filter."));
@@ -318,7 +319,7 @@ async function callModel(
   intensityCtx: IntensityContext,
   cost: { total: number },
   signal: AbortSignal,
-): Promise<ModelResponse> {
+): Promise<{ response: ModelResponse; intensity: Intensity }> {
   const { budget } = spec;
   const minTokens = spec.minTokens ?? DEFAULT_MIN_TOKENS;
   // Repeating the same token cap and intensity after a truncation would likely truncate again.
@@ -344,7 +345,7 @@ async function callModel(
       charged = maxUsd; // Assume worst-case cost when billing outcome is uncertain.
       const response = await counted(deps.gate, () => deps.model.complete({ messages, tools, maxTokens, intensity, signal }));
       charged = response.costUsd;
-      return response;
+      return { response, intensity };
     } catch (error) {
       if (!(error instanceof ModelError)) throw error;
       if (error.mayBeBilled) billedAttempts++;

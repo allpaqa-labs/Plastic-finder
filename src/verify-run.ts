@@ -134,6 +134,7 @@ async function verify(
   /** Results from this pass. Re-applied in full on each save so a transient write failure is recovered on the next save. */
   const results = new Map<string, Finding>();
   const models = new Set<string>();
+  const effort: NonNullable<ScanReport["effort"]> = {};
   const budget = new Budget(budgetUsd);
   let storeFailed = false;
   const watch = watchAgents(budget, {
@@ -142,7 +143,15 @@ async function verify(
   });
   const onEngineEvent = (event: EngineEvent) => {
     attempt(() => store.appendEvent(runId, event));
-    if (event.type === "model_replied") models.add(event.response.model);
+    if (event.type === "model_replied") {
+      models.add(event.response.model);
+      const row = effort[event.intensity] ?? { calls: 0, outputTokens: 0, costUsd: 0 };
+      effort[event.intensity] = {
+        calls: row.calls + 1,
+        outputTokens: row.outputTokens + event.response.usage.outputTokens,
+        costUsd: row.costUsd + event.response.costUsd,
+      };
+    }
     watch(event);
   };
 
@@ -191,6 +200,7 @@ async function verify(
         models: [...models],
         settled: state.candidates.filter((c) => c.finding?.settled).map((c) => c.candidate.id),
         changedFiles,
+        effort,
       };
       save((latest) => ({ ...latest, verifications: [...(latest.verifications ?? []), verification] }));
     }

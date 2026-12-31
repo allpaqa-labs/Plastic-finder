@@ -855,7 +855,7 @@ test("hunter は担当ファイル読了前に intensity=light、読了後に in
   assert.ok(model.requests.filter((req) => roleOf(req) === "chief").every((req) => req.intensity === "high"));
 });
 
-test("chief は deep モードの全段階で intensity=deep を使う", async () => {
+test("chief は deep モードでも intensity=high を使う", async () => {
   const { project } = fakeProject({ "src/a.ts": linesOf(40) });
   let chiefTurn = 0;
   const model = new ScriptedModel((req) => {
@@ -880,7 +880,7 @@ test("chief は deep モードの全段階で intensity=deep を使う", async (
   );
   const chief = model.requests.filter((req) => roleOf(req) === "chief");
   assert.ok(chief.length >= 3);
-  assert.ok(chief.every((req) => req.intensity === "deep"));
+  assert.ok(chief.every((req) => req.intensity === "high"));
 });
 
 test("verifier は候補箇所読了前に intensity=light、読了後に intensity=normal へ切り替える", async () => {
@@ -936,7 +936,7 @@ test("verifier は候補箇所読了前に intensity=light、読了後に intens
     { project, model, judge: judgeWith("confirmed").judge, collectProfile: fakeProfile, store: fakeStore().store },
     { runId: "r-verifier-effort", target: "/t/app", budgetUsd: 1, maxParallel: 1, signal: never },
   );
-  assert.deepEqual(verifierEfforts, ["light", "normal"]);
+  assert.deepEqual(verifierEfforts, ["deep", "deep"]);
   assert.ok(verifierMaxTokens.every((n) => n <= 16_000));
 });
 

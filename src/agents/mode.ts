@@ -30,12 +30,14 @@ export interface ScanModeProfile {
   hunterMaxTurns: (fileCount: number) => number;
   /** Maximum turns for a verifier agent. */
   verifierMaxTurns: number;
-  /** Reasoning intensity for every chief phase, including dispatch and wait loops. */
+  /** Reasoning intensity for every chief phase, including dispatch and wait loops. Always the vendor's literal high. */
   chiefIntensity: Intensity;
-  /** Reasoning intensity for hunter before/after meeting the read coverage threshold. */
-  hunterIntensity: (readEnough: boolean) => Intensity;
-  /** Reasoning intensity for verifier before/after reading the target lines. */
-  verifierIntensity: (readTarget: boolean) => Intensity;
+  /** Worker intensity while the next turn is expected to navigate. */
+  workerNavigate: Intensity;
+  /** Worker intensity on a turn expected to produce a judgment. */
+  workerJudge: Intensity;
+  /** Highest worker intensity this mode allows, including stuck and retry escalation. */
+  workerCeiling: Intensity;
   /** Default selected index in the setup wizard's budget preset list ([1, 5, 10, 50]). */
   defaultBudgetIndex: number;
 }
@@ -55,8 +57,9 @@ export const SCAN_MODES: Readonly<Record<ScanMode, ScanModeProfile>> = {
     hunterMaxTurns: (fileCount) => Math.min(35, Math.max(20, fileCount + 8)),
     verifierMaxTurns: 25,
     chiefIntensity: "high",
-    hunterIntensity: () => "light",
-    verifierIntensity: (readTarget) => (readTarget ? "normal" : "light"),
+    workerNavigate: "light",
+    workerJudge: "normal",
+    workerCeiling: "normal",
     defaultBudgetIndex: 0,
   },
   standard: {
@@ -73,8 +76,9 @@ export const SCAN_MODES: Readonly<Record<ScanMode, ScanModeProfile>> = {
     hunterMaxTurns: (fileCount) => Math.min(60, Math.max(35, fileCount + 12)),
     verifierMaxTurns: 40,
     chiefIntensity: "high",
-    hunterIntensity: (readEnough) => (readEnough ? "normal" : "light"),
-    verifierIntensity: (readTarget) => (readTarget ? "normal" : "light"),
+    workerNavigate: "light",
+    workerJudge: "normal",
+    workerCeiling: "deep",
     defaultBudgetIndex: 1,
   },
   deep: {
@@ -90,9 +94,10 @@ export const SCAN_MODES: Readonly<Record<ScanMode, ScanModeProfile>> = {
     maxMappers: 8,
     hunterMaxTurns: (fileCount) => Math.min(80, Math.max(40, fileCount + 15)),
     verifierMaxTurns: 50,
-    chiefIntensity: "deep",
-    hunterIntensity: () => "deep",
-    verifierIntensity: () => "deep",
+    chiefIntensity: "high",
+    workerNavigate: "normal",
+    workerJudge: "deep",
+    workerCeiling: "deep",
     defaultBudgetIndex: 2,
   },
 };

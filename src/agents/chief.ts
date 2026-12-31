@@ -266,7 +266,7 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
       }),
     ],
     budget: state.reserve,
-    // Chief stays at the mode's intensity for planning, dispatch, wait, and wrap-up.
+    // Chief stays at the vendor's literal high in every mode and phase.
     intensity: () => state.modeProfile.chiefIntensity,
     maxTokens: 16_000,
     maxTurns: 200,
