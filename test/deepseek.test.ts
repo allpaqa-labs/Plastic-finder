@@ -30,7 +30,7 @@ const request = (extra: Partial<ModelRequest> = {}): ModelRequest => ({
   messages: [{ role: "user", content: "hi" }],
   tools: [{ name: "echo", description: "d", parameters: { type: "object" } }],
   maxTokens: 100,
-  effort: "high",
+  intensity: "normal",
   signal: new AbortController().signal,
   ...extra,
 });
@@ -168,7 +168,7 @@ test("別の接続先: 要求の思考の強さを送り、cached_tokens だけ�
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => (server.closeAllConnections(), server.close()));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
-  const r = await new DeepSeekClient({ apiKey: KEY, baseUrl, model: "m", stream: false }).complete(request({ effort: "low" }));
+  const r = await new DeepSeekClient({ apiKey: KEY, baseUrl, model: "m", stream: false }).complete(request({ intensity: "light" }));
   assert.deepEqual([seen.path, seen.model, seen.reasoning_effort], ["/v1/chat/completions", "m", "low"]);
   assert.deepEqual(r.usage, { cacheHitTokens: 4, cacheMissTokens: 6, outputTokens: 1 });
 });

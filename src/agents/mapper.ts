@@ -27,7 +27,7 @@ export function mapperSpec(state: ScanState, input: { area: string; question: st
     task: `# 担当領域\n${input.area}\n\n# 知りたいこと\n${input.question}\n\n${overviewSection(state)}`,
     tools: [...workspaceTools(state.deps.project, state.files, []), ...overviewTools(state), agentFinish],
     budget,
-    effort: "low",
+    intensity: "light",
     maxTokens: 12_000,
     maxTurns: 30,
   };

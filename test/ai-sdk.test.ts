@@ -39,7 +39,7 @@ const req = (extra: Partial<ModelRequest> = {}): ModelRequest => ({
   ],
   tools: [{ name: "read_file", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }],
   maxTokens: 1024,
-  effort: "high",
+  intensity: "normal",
   signal: new AbortController().signal,
   ...extra,
 });
@@ -135,6 +135,44 @@ test("Anthropic: Messages API で思考・ツール呼び出し・キャッシ�
   assert.equal(res.message.reasoning, "Inspect a.ts first");
   assert.deepEqual(res.message.toolCalls, [{ id: "toolu_1", name: "read_file", arguments: '{"path":"a.ts"}' }]);
   assert.deepEqual(res.usage, { cacheHitTokens: 300, cacheMissTokens: 500, outputTokens: 80 });
+});
+
+test("各プロバイダーは抽象的な intensity を、そのモデルが受け付ける値へ写す", async (t) => {
+  const cases: Array<{ provider: ProviderKind; model: string; read: (body: any) => unknown; expect: Record<string, string> }> = [
+    { provider: "deepseek", model: "deepseek-flash", read: (body) => body.reasoning_effort, expect: { light: "low", normal: "high", deep: "max" } },
+    { provider: "openai", model: "gpt-6.3-astra", read: (body) => body.reasoning?.effort, expect: { light: "low", normal: "high", deep: "max" } },
+    { provider: "anthropic", model: "claude-sonnet-5-6", read: (body) => body.output_config?.effort, expect: { light: "low", normal: "high", deep: "max" } },
+    { provider: "google", model: "gemini-4-neon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { light: "low", normal: "high", deep: "xhigh" } },
+    { provider: "google", model: "gemini-4-carbon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { light: "low", normal: "medium", deep: "high" } },
+  ];
+  for (const c of cases) {
+    for (const intensity of ["light", "normal", "deep"] as const) {
+      let seen: any;
+      const client = await serve(t, c.provider, c.model, (_r, res, body) => {
+        seen = body;
+        res.end(c.provider === "openai"
+          ? JSON.stringify({ id: "resp_1", object: "response", created_at: 1, status: "completed", model: c.model, output: [{ id: "msg", type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "ok", annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } })
+          : c.provider === "anthropic"
+            ? JSON.stringify({ id: "msg_1", type: "message", role: "assistant", model: c.model, stop_reason: "end_turn", stop_sequence: null, content: [{ type: "text", text: "ok" }], usage: { input_tokens: 1, output_tokens: 1 } })
+            : c.provider === "google"
+              ? JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 }, modelVersion: c.model })
+              : JSON.stringify({ model: c.model, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+      });
+      await client.complete(req({ intensity, tools: [] }));
+      assert.equal(String(c.read(seen)).toLowerCase(), c.expect[intensity], `${c.provider} ${c.model} ${intensity}`);
+    }
+  }
+});
+
+test("openai-compatible は intensity を送らない", async (t) => {
+  let seen: any;
+  const client = await serve(t, "openai-compatible", "custom", (_r, res, body) => {
+    seen = body;
+    res.end(JSON.stringify({ id: "chat_1", object: "chat.completion", created: 1, model: "custom", choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+  });
+  await client.complete(req({ intensity: "deep", tools: [] }));
+  assert.equal(seen.reasoning_effort, undefined);
+  assert.equal(seen.reasoning, undefined);
 });
 
 test("Gemini: ネイティブ API で思考・ツール呼び出し・キャッシュ使用量を処理する", async (t) => {

@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import {
-  type Effort,
+  type Intensity,
   type Message,
   type ModelClient,
   ModelError,
@@ -14,7 +14,7 @@ import { Estimate } from "./estimate.ts";
 import type { Gate } from "./gate.ts";
 import { type OutputAllowance, runToolCall, type Tool, type ToolResult } from "./tools.ts";
 
-export interface EffortContext {
+export interface IntensityContext {
   turns: number;
   lastTools: readonly string[];
 }
@@ -25,7 +25,7 @@ export interface AgentSpec extends AgentInfo {
   system: string;
   task: string;
   tools: readonly Tool[];
-  effort?: Effort | ((ctx: EffortContext) => Effort);
+  intensity?: Intensity | ((ctx: IntensityContext) => Intensity);
   /** Maximum output tokens, including reasoning/thinking tokens. */
   maxTokens?: number;
   /** Minimum output tokens to which `maxTokens` may be shrunk when remaining budget is tight. */
@@ -133,7 +133,7 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
   let { totalUsd } = budget;
   /** Total spent at the time the root budget limit was last increased. */
   let spentBefore = 0;
-  /** Consecutive truncated responses; drives higher output caps and lower reasoning effort. */
+  /** Consecutive truncated responses; drives higher output caps and the lightest reasoning intensity. */
   let truncations = 0;
   const estimate = new Estimate(model, JSON.stringify(toolSpecs));
   /** Deferred commit callbacks (e.g., marking lines read), invoked only after the next model reply proves the tool output was delivered. */
@@ -315,16 +315,16 @@ async function callModel(
   tools: AgentSpec["tools"][number]["spec"][],
   estimate: Estimate,
   truncations: number,
-  effortCtx: EffortContext,
+  intensityCtx: IntensityContext,
   cost: { total: number },
   signal: AbortSignal,
 ): Promise<ModelResponse> {
   const { budget } = spec;
   const minTokens = spec.minTokens ?? DEFAULT_MIN_TOKENS;
-  // Repeating the same token cap and effort after a truncation would likely truncate again.
+  // Repeating the same token cap and intensity after a truncation would likely truncate again.
   const wanted = Math.min(RAISED_MAX_TOKENS, (spec.maxTokens ?? DEFAULT_MAX_TOKENS) * 2 ** truncations);
-  const specEffort = typeof spec.effort === "function" ? spec.effort(effortCtx) : spec.effort;
-  const effort = truncations > 0 ? "low" : (specEffort ?? "high");
+  const specIntensity = typeof spec.intensity === "function" ? spec.intensity(intensityCtx) : spec.intensity;
+  const intensity = truncations > 0 ? "light" : (specIntensity ?? "normal");
   const maxWaitMs = deps.maxRetryWaitMs ?? MAX_RETRY_WAIT_MS;
   let waitedMs = 0;
   let billedAttempts = 0;
@@ -342,7 +342,7 @@ async function callModel(
       // The scan may be paused while waiting for budget reservation or retry backoff.
       await deps.gate?.pass(signal);
       charged = maxUsd; // Assume worst-case cost when billing outcome is uncertain.
-      const response = await counted(deps.gate, () => deps.model.complete({ messages, tools, maxTokens, effort, signal }));
+      const response = await counted(deps.gate, () => deps.model.complete({ messages, tools, maxTokens, intensity, signal }));
       charged = response.costUsd;
       return response;
     } catch (error) {

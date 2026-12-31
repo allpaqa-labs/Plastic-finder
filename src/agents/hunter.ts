@@ -218,7 +218,7 @@ function hunterSpec(state: ScanState, unit: UnitState, own: ReadLog, budget: Bud
     system: system(state.mode, state.modeProfile),
     task,
     tools: [
-      // `own` gates candidate_add/agent_finish once the model sees tool output; `delivered` updates immediately to drive `effort()`.
+      // `own` gates candidate_add/agent_finish once the model sees tool output; `delivered` updates immediately to drive intensity.
       ...workspaceTools(state.deps.project, state.files, [own, unit.received, state.reads], delivered),
       overviewRead(state),
       runnerExec(state),
@@ -227,8 +227,8 @@ function hunterSpec(state: ScanState, unit: UnitState, own: ReadLog, budget: Bud
       finish,
     ],
     budget,
-    // Switch reasoning effort per mode: faster pacing while reading, deeper scrutiny once coverage is sufficient.
-    effort: () => state.modeProfile.hunterEffort(state.checkUnit(unit, delivered).enough),
+    // Switch reasoning intensity per mode: faster pacing while reading, deeper scrutiny once coverage is sufficient.
+    intensity: () => state.modeProfile.hunterIntensity(state.checkUnit(unit, delivered).enough),
     maxTokens: 16_000,
     minTokens: 8_192,
     maxTurns: state.modeProfile.hunterMaxTurns(unit.files.length),

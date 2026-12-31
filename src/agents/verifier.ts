@@ -203,7 +203,7 @@ export function verifierSpec(state: VerifierHost, c: CandidateState, budget: Bud
       ...earlierSection(c),
     ].join("\n\n"),
     tools: [
-      // `reads` gates ruled_out once output is delivered to the model; `delivered` updates immediately to drive `effort()`.
+      // `reads` gates ruled_out once output is delivered to the model; `delivered` updates immediately to drive intensity.
       ...workspaceTools(state.deps.project, state.files, [reads], delivered),
       overviewRead(state),
       runnerExec(state),
@@ -211,7 +211,7 @@ export function verifierSpec(state: VerifierHost, c: CandidateState, budget: Bud
       candidateClose(state, c, reads),
     ],
     budget,
-    effort: () => modeProfile.verifierEffort(delivered.includes(candidate.file, from, to)),
+    intensity: () => modeProfile.verifierIntensity(delivered.includes(candidate.file, from, to)),
     maxTokens: 16_000,
     minTokens: 8_192,
     maxTurns: modeProfile.verifierMaxTurns,

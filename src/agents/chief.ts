@@ -266,12 +266,12 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
       }),
     ],
     budget: state.reserve,
-    // Use the mode's configured effort for planning and final wrap-up, and drop to low during routine dispatch/wait loops to save latency and cost.
-    effort: () => {
-      if (!state.plan) return state.modeProfile.chiefPlanEffort;
+    // Use the mode's intensity for planning and final wrap-up, and drop to light during routine dispatch/wait loops.
+    intensity: () => {
+      if (!state.plan) return state.modeProfile.chiefPlanIntensity;
       const activeUnits = [...state.units.values()].some((u) => u.status === "pending" || u.status === "running" || u.queued);
       const activeVerifiers = [...state.candidates.values()].some((c) => c.running || state.verifiable(c));
-      return activeUnits || activeVerifiers ? "low" : state.modeProfile.chiefPlanEffort;
+      return activeUnits || activeVerifiers ? "light" : state.modeProfile.chiefPlanIntensity;
     },
     maxTokens: 16_000,
     maxTurns: 200,

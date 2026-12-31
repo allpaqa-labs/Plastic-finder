@@ -309,7 +309,7 @@ test("--base-url は https かループバックだけ", async () => {
 test("Ctrl-C は1回目で部分的な報告を書き、2回目ですぐ終える", async () => {
   const s = setup({
     runScan: async (deps, o) => {
-      await deps.model.complete({ messages: [], tools: [], maxTokens: 1, effort: "low", signal: o.signal });
+      await deps.model.complete({ messages: [], tools: [], maxTokens: 1, intensity: "light", signal: o.signal });
       s.state.interrupt();
       assert.ok(o.signal.aborted);
       s.state.interrupt();

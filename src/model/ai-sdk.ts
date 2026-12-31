@@ -17,7 +17,7 @@ import {
 } from "ai";
 import { rt } from "../i18n/index.ts";
 import {
-  type Effort,
+  type Intensity,
   type Message,
   type ModelClient,
   ModelError,
@@ -27,6 +27,7 @@ import {
   type ToolCall,
   type Usage,
 } from "./types.ts";
+import { vendorValue } from "./intensity.ts";
 
 // https://api-docs.deepseek.com/quick_start/pricing (checked 2026-12-28). USD per million tokens.
 const OFF_PEAK: Prices = { cacheHit: 0.003, cacheMiss: 0.15, output: 0.6 };
@@ -365,7 +366,7 @@ export class AiSdkClient implements ModelClient {
     const model = this.#createModel(customFetch);
     const messages = toModelMessages(request.messages, this.#provider);
     const tools = toToolSet(request.tools);
-    const providerOptions = providerOptionsFor(this.#provider, request.effort);
+    const providerOptions = providerOptionsFor(this.#provider, this.#modelId, request.intensity);
 
     try {
       const outcome = this.#stream
@@ -661,16 +662,16 @@ function toModelMessages(messages: readonly Message[], provider?: ProviderKind):
 
 type ProviderOpts = NonNullable<Parameters<typeof generateText>[0]["providerOptions"]>;
 
-function providerOptionsFor(provider: ProviderKind, effort: Effort): ProviderOpts | undefined {
+function providerOptionsFor(provider: ProviderKind, model: string, intensity: Intensity): ProviderOpts | undefined {
   switch (provider) {
     case "deepseek":
-      return { deepseek: { thinking: { type: "enabled" }, reasoningEffort: effort } };
+      return { deepseek: { thinking: { type: "enabled" }, reasoningEffort: vendorValue("deepseek", model, intensity) } };
     case "openai":
-      return { openai: { reasoningEffort: effort } };
+      return { openai: { reasoningEffort: vendorValue("openai", model, intensity) } };
     case "anthropic":
-      return { anthropic: { thinking: { type: "adaptive" }, effort, cacheControl: { type: "ephemeral" } } };
+      return { anthropic: { thinking: { type: "adaptive" }, effort: vendorValue("anthropic", model, intensity), cacheControl: { type: "ephemeral" } } };
     case "google":
-      return { google: { thinkingConfig: { includeThoughts: true, thinkingLevel: effort } } };
+      return { google: { thinkingConfig: { includeThoughts: true, thinkingLevel: vendorValue("google", model, intensity) } } };
     case "openai-compatible":
       return undefined;
   }

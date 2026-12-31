@@ -51,7 +51,7 @@ test("ツールを使う短いやり取りが完了する", { skip: !process.env
       system: "あなたは指示された作業をツールで行うエージェントです。",
       task: "lookup で「太郎」の合言葉を調べ、agent_finish でその合言葉を報告してください。",
       tools: [lookup, agentFinish],
-      effort: "low",
+      intensity: "light",
       maxTokens: 8000,
       maxTurns: 6,
     },

@@ -198,7 +198,7 @@ test("runAgent は動的 effort と roleModels を使い分ける", async () => 
       system: "sys",
       task: "task",
       budget: new Budget(1),
-      effort: ({ turns }) => (turns === 1 ? "high" : "low"),
+      intensity: ({ turns }) => (turns === 1 ? "normal" : "light"),
       tools: [
         defineTool({ name: "ping", description: "ping", input: z.object({}), execute: () => "pong" }),
         defineTool({ name: "done", description: "done", input: z.object({ out: z.string() }), finishes: true, execute: ({ out }) => out }),
@@ -211,8 +211,8 @@ test("runAgent は動的 effort と roleModels を使い分ける", async () => 
   assert.equal(outcome.report, "chief");
   assert.equal(mainModel.requests.length, 0);
   assert.deepEqual(
-    chiefModel.requests.map((r) => r.effort),
-    ["high", "low"],
+    chiefModel.requests.map((r) => r.intensity),
+    ["normal", "light"],
   );
 });
 
@@ -821,7 +821,7 @@ test("restoreTarget は checkpoint() メソッドを持つ Snapshot でも Snaps
   assert.equal(restoreTarget(createResult as never), createdCheckpoint);
 });
 
-test("hunter は担当ファイル読了前に effort=low、読了後に effort=high へ切り替える", async () => {
+test("hunter は担当ファイル読了前に intensity=light、読了後に intensity=normal へ切り替える", async () => {
   const { project } = fakeProject({ "src/a.ts": linesOf(40) });
   let hunterTurn = 0;
   let chiefTurn = 0;
@@ -841,7 +841,7 @@ test("hunter は担当ファイル読了前に effort=low、読了後に effort=
       return { text: "", calls: [{ name: "scan_finish", input: { summary: "done" } }] };
     }
     hunterTurn++;
-    hunterEfforts.push(req.effort);
+    hunterEfforts.push(req.intensity);
     hunterMaxTokens.push(req.maxTokens);
     if (hunterTurn === 1) return { text: "", calls: [{ name: "read_file", input: { path: "src/a.ts" } }] };
     return { text: "", calls: [{ name: "agent_finish", input: { report: "No candidates" } }] };
@@ -850,11 +850,11 @@ test("hunter は担当ファイル読了前に effort=low、読了後に effort=
     { project, model, judge: judgeWith("confirmed").judge, collectProfile: fakeProfile, store: fakeStore().store },
     { runId: "r-hunter-effort", target: "/t/app", budgetUsd: 1, maxParallel: 1, signal: never },
   );
-  assert.deepEqual(hunterEfforts, ["low", "high"]);
+  assert.deepEqual(hunterEfforts, ["light", "normal"]);
   assert.ok(hunterMaxTokens.every((n) => n <= 16_000));
 });
 
-test("verifier は候補箇所読了前に effort=low、読了後に effort=high へ切り替える", async () => {
+test("verifier は候補箇所読了前に intensity=light、読了後に intensity=normal へ切り替える", async () => {
   const { project } = fakeProject({ "src/a.ts": linesOf(40) });
   let chiefTurn = 0;
   let hunterTurn = 0;
@@ -895,7 +895,7 @@ test("verifier は候補箇所読了前に effort=low、読了後に effort=high
       return { text: "", calls: [{ name: "agent_finish", input: { report: "done" } }] };
     }
     verifierTurn++;
-    verifierEfforts.push(req.effort);
+    verifierEfforts.push(req.intensity);
     verifierMaxTokens.push(req.maxTokens);
     if (verifierTurn === 1) return { text: "", calls: [{ name: "read_file", input: { path: "src/a.ts" } }] };
     return {
@@ -907,7 +907,7 @@ test("verifier は候補箇所読了前に effort=low、読了後に effort=high
     { project, model, judge: judgeWith("confirmed").judge, collectProfile: fakeProfile, store: fakeStore().store },
     { runId: "r-verifier-effort", target: "/t/app", budgetUsd: 1, maxParallel: 1, signal: never },
   );
-  assert.deepEqual(verifierEfforts, ["low", "high"]);
+  assert.deepEqual(verifierEfforts, ["light", "normal"]);
   assert.ok(verifierMaxTokens.every((n) => n <= 16_000));
 });
 
