@@ -231,7 +231,8 @@ function observeBody(body: ReadableStream<Uint8Array>, onBytes: () => void): Rea
 }
 
 function defaultBaseUrl(provider: ProviderKind): string {
-  return provider === "openai-compatible" ? PROVIDERS.deepseek.baseUrl : PROVIDERS[provider].baseUrl;
+  if (provider === "openai-compatible") throw new Error("openai-compatible requires a base URL.");
+  return PROVIDERS[provider].baseUrl;
 }
 
 function defaultModel(provider: ProviderKind): string {

@@ -35,6 +35,19 @@ export function builtInDefaults(provider: Exclude<ProviderKind, "openai-compatib
   };
 }
 
+/** Fills the official base URL (and default model/prices) when a named provider is selected without an explicit endpoint. */
+export function withOfficialUrl(d: Defaults): Defaults {
+  if (!d.provider || d.provider === "openai-compatible" || d.provider === "deepseek" || d.baseUrl !== undefined) return d;
+  const built = builtInDefaults(d.provider, d.model);
+  return {
+    ...built,
+    ...d,
+    baseUrl: built.baseUrl,
+    model: d.model ?? built.model,
+    ...(d.prices === undefined && built.prices !== undefined && { prices: built.prices }),
+  };
+}
+
 function parseProvider(value: string | undefined): ProviderKind | undefined {
   if (value === undefined) return undefined;
   if ((PROVIDER_KINDS as readonly string[]).includes(value)) return value as ProviderKind;
@@ -44,6 +57,7 @@ function parseProvider(value: string | undefined): ProviderKind | undefined {
 /**
  * Resolves destination and model in precedence order:
  * CLI flags (--provider / --model / --base-url) > UI-selected provider > plastic.config.json.
+ * Lower-precedence fields are merged when they still apply (for example `--provider openai-compatible` keeps a config baseUrl).
  * `base` holds the matching destination's defaults.
  */
 export function choose({ deps, options, credentials: { provider = "config" } }: CliContext) {
@@ -51,19 +65,24 @@ export function choose({ deps, options, credentials: { provider = "config" } }: 
   const cliProvider = parseProvider(options.provider);
   const chosen: Defaults = cliProvider
     ? cliProvider === "openai-compatible"
-      ? { provider: "openai-compatible" }
+      ? { ...config, provider: "openai-compatible" }
       : builtInDefaults(cliProvider, options.model)
     : provider === "config"
-      ? config
+      ? withOfficialUrl(config)
       : typeof provider === "string"
         ? builtInDefaults(provider, options.model)
         : "provider" in provider
           ? builtInDefaults(provider.provider, options.model ?? provider.model)
           : provider;
+  const selectedProvider = cliProvider ?? chosen.provider;
   const baseUrl = options["base-url"] ?? chosen.baseUrl;
+  if (selectedProvider === "openai-compatible" && baseUrl === undefined) {
+    throw new UsageError(t("openai-compatible requires a base URL. Set --base-url or baseUrl in plastic.config.json."));
+  }
   // Model names differ across endpoints, so do not reuse another endpoint's model when overridden by flag.
-  const base: Defaults = [chosen, config].find((d) => d.baseUrl === baseUrl) ?? {};
-  const resolvedProvider = cliProvider ?? base.provider;
+  const configResolved = withOfficialUrl(config);
+  const base: Defaults = [chosen, configResolved].find((d) => d.baseUrl === baseUrl) ?? {};
+  const resolvedProvider = cliProvider ?? base.provider ?? selectedProvider;
   return { config, base, baseUrl, modelName: options.model ?? base.model, provider: resolvedProvider };
 }
 
@@ -93,9 +112,9 @@ export function resolveConnection(context: CliContext): Connection {
       `${t("Prices for this model or destination are unknown, so the budget limit cannot be enforced.")}\n${t("Give the price per million tokens (dollars) with --prices HIT,MISS,OUTPUT or with prices in the config file plastic.config.json.")}`,
     );
   }
-  const key = credentials.keyFor(destination);
+  const key = credentials.keyFor(destination, provider);
   if (!key) {
-    const envVar = envKeyName(destination);
+    const envVar = envKeyName(destination, provider);
     throw new MissingKeyError(
       envVar === "DEEPSEEK_API_KEY"
         ? `${t("The environment variable DEEPSEEK_API_KEY is not set, and no API key is saved for {0}.", destination.host)}\n${t("Run plastic in a terminal to set up the provider and API key, or set the variable as follows, then run again.")}\n  export DEEPSEEK_API_KEY=(${t("API key")})`
@@ -140,10 +159,12 @@ function resolveRoleModels(
     const roleProvider = cfg.provider ?? inherited.provider;
     const roleBaseUrl = cfg.baseUrl ?? inherited.baseUrl;
     const dest = roleBaseUrl ? parseBaseUrl(roleBaseUrl, `roles.${role}.baseUrl`) : defaultDestination;
-    // Reuse the main API key for the same host; for a different host, require its own key instead of falling back.
-    const apiKey = dest.host === defaultDestination.host ? defaultKey : credentials.keyFor(dest, false);
+    // Same destination rules as the main connection: a provider key is never reused for a different official host.
+    const apiKey = dest.host === defaultDestination.host && (roleProvider === undefined || roleProvider === inherited.provider)
+      ? defaultKey
+      : credentials.keyFor(dest, roleProvider);
     if (!apiKey) {
-      const envVar = envKeyName(dest);
+      const envVar = envKeyName(dest, roleProvider);
       throw new UsageError(
         `roles.${role}: No API key is configured for ${dest.host}. Set ${envVar} or save a key for ${dest.host}.`,
       );
@@ -171,11 +192,11 @@ function resolveRoleModels(
   return Object.keys(resolved).length > 0 ? resolved : undefined;
 }
 
-export function envKeyName({ hostname }: URL): string {
+export function envKeyName({ hostname }: URL, provider?: ProviderKind): string {
   const host = hostname.toLowerCase();
-  if (host === "api.openai.com") return "OPENAI_API_KEY";
-  if (host === "api.anthropic.com") return "ANTHROPIC_API_KEY";
-  if (host === "generativelanguage.googleapis.com") return "GEMINI_API_KEY";
+  if (host === "api.openai.com" || provider === "openai") return "OPENAI_API_KEY";
+  if (host === "api.anthropic.com" || provider === "anthropic") return "ANTHROPIC_API_KEY";
+  if (host === "generativelanguage.googleapis.com" || provider === "google") return "GEMINI_API_KEY";
   return "DEEPSEEK_API_KEY";
 }
 

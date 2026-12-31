@@ -358,21 +358,22 @@ test("壊れたファイルは、設定していないものとして扱い、�
   assert.equal(s.state.sent.length, 0);
 });
 
-test("環境変数のキーがあれば、保存した接続先とキーを使わず、設定も出さない", async () => {
+test("環境変数のキーは、その接続先の保存キーより優先し、ほかの保存内容は残す", async () => {
   const s = setup({ env: { DEEPSEEK_API_KEY: OTHER }, config: CONFIG });
   s.save({ provider: "deepseek", keys: { [DEEPSEEK]: FAKE, "https://router.example": FAKE } });
   const before = readFileSync(s.file, "utf8");
   assert.equal(await withSource(s, [], (source) => {
     assert.equal(source.provider!.needed(), false);
-    assert.equal(source.connection, "cfg-model via router.example");
+    // Saved provider wins over plastic.config.json even when DEEPSEEK_API_KEY is set.
+    assert.equal(source.connection, "deepseek-flash via api.deepseek.com");
     const at = send(starting(source), ..."/setting\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down);
     assert.match(show(at), /▌ Provider and API key\s+DEEPSEEK_API_KEY/);
-    assert.equal(send(at, "\r", " ").setup, undefined);
+    assert.ok(send(at, "\r").setup);
     assert.ok(!show(at).includes(OTHER));
   }), 0);
   assert.equal(await s.cli("scan", "target", "--yes", "--plain"), 0);
   assert.equal(await s.cli("scan", "target", "--yes", "--plain", "--base-url", "https://any.example", "--prices", "1,1,1"), 0);
-  assert.deepEqual(s.state.sent.map((o) => [o.apiKey, o.baseUrl]), [[OTHER, CONFIG.baseUrl], [OTHER, "https://any.example"]]);
+  assert.deepEqual(s.state.sent.map((o) => [o.apiKey, o.baseUrl]), [[OTHER, undefined], [OTHER, "https://any.example"]]);
   assert.equal(readFileSync(s.file, "utf8"), before);
   s.deps.env.DEEPSEEK_API_KEY = "  ";
   assert.equal(await s.cli("scan", "target", "--yes", "--plain"), 0);

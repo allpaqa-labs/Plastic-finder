@@ -32,8 +32,8 @@ export interface ProviderInfo {
   current: number;
   /** Custom server fields: [baseUrl, model, prices]. */
   server: string[];
-  /** Supplied via environment variable and not editable here. */
-  env: boolean;
+  /** Environment variable supplying the current destination's key, or "" when the key is saved or missing. */
+  env: string;
   /** Saving failed; key is kept only in memory for this process. */
   unsaved: boolean;
   /** Credentials file path. */

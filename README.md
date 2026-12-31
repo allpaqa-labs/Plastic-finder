@@ -91,7 +91,7 @@ Run `npm run plastic -- --help` for the full list of options and exit codes.
 | `--budget USD` | Hard cost limit in USD (default: `1`) |
 | `--mode LEVEL` | Scan depth: `quick`, `standard` (default), or `deep` (`--scan-mode` also accepted) |
 | `--parallel N` | Max concurrent hunters and verifiers, separately (`1–16`, default: `6`) |
-| `--provider NAME` | `deepseek`, `openai`, `anthropic`, `google`, or `openai-compatible` |
+| `--provider NAME` | `deepseek`, `openai`, `anthropic`, `google`, or `openai-compatible` (`openai-compatible` requires `--base-url` or `baseUrl` in `plastic.config.json`) |
 | `--base-url URL` | Custom API endpoint (`https` only; `http` allowed for localhost) |
 | `--model NAME` | Override the model ID |
 | `--prices HIT,MISS,OUT` | Price per 1M tokens in USD (cached input, uncached input, output) |
@@ -110,10 +110,10 @@ You can configure your provider and API key interactively via `/setting` → **P
 
 | Variable | Description |
 |---|---|
-| `DEEPSEEK_API_KEY` | API key for DeepSeek or a custom endpoint (takes precedence over `credentials.json`) |
-| `OPENAI_API_KEY` | API key for OpenAI |
-| `ANTHROPIC_API_KEY` | API key for Anthropic |
-| `GEMINI_API_KEY` | API key for Google Gemini (`GOOGLE_GENERATIVE_AI_API_KEY` also supported) |
+| `DEEPSEEK_API_KEY` | API key for DeepSeek. Also accepted for custom / `openai-compatible` endpoints. Never sent to OpenAI, Anthropic, or Google hosts. Overrides a saved DeepSeek key. |
+| `OPENAI_API_KEY` | API key for OpenAI. Overrides a saved OpenAI key. |
+| `ANTHROPIC_API_KEY` | API key for Anthropic. Overrides a saved Anthropic key. |
+| `GEMINI_API_KEY` | API key for Google Gemini (`GOOGLE_GENERATIVE_AI_API_KEY` also supported). Overrides a saved Gemini key. |
 | `PLASTIC_HOME` | Directory where runs and credentials are stored (default: `runs/`) |
 
 ### `plastic.config.json` (Optional)
@@ -122,7 +122,7 @@ Place a `plastic.config.json` file in your working directory or the `Plastic-fin
 
 | Key | Description |
 |---|---|
-| `provider` | Built-in provider name or `openai-compatible` |
+| `provider` | Built-in provider name or `openai-compatible` (`openai-compatible` requires `baseUrl`) |
 | `baseUrl` | Custom API endpoint URL |
 | `model` | Default model ID |
 | `prices` | Token pricing (`HIT,MISS,OUTPUT` in USD per 1M tokens) |
@@ -131,8 +131,9 @@ Place a `plastic.config.json` file in your working directory or the `Plastic-fin
 | `stream` | Set `false` to disable streaming responses |
 | `roles` | Per-role model overrides for `chief`, `mapper`, `hunter`, and `verifier` |
 
-- Saved keys are stored in `runs/credentials.json` with `0600` permissions, scoped strictly to the origin they were entered for, and redacted from UI output, logs, and reports. API keys cannot be placed in `plastic.config.json`.
-- Precedence order: CLI flags → UI-selected provider → `plastic.config.json` → default (`deepseek-flash`).
+- Saved keys are stored in `runs/credentials.json` with `0600` permissions, scoped strictly to the origin they were entered for, and redacted from UI output, logs, and reports. API keys cannot be placed in `plastic.config.json`. Setting a provider env var does not ignore this file: saved provider choice and keys for other origins still apply.
+- Connection precedence: CLI flags (`--provider`, `--model`, `--base-url`) → UI-selected provider → `plastic.config.json` → default DeepSeek (`deepseek-flash` at `https://api.deepseek.com`). Flags override only the fields they name; `--provider openai-compatible` keeps `baseUrl` from the config file when `--base-url` is omitted.
+- API key precedence for a destination: that provider's environment variable → key saved for that origin. A key is never sent to a different official provider host.
 
 ---
 

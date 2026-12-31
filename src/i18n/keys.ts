@@ -121,6 +121,7 @@ export const TEXTS = [
   "Prices for this model or destination are unknown, so the budget limit cannot be enforced.",
   "Give the price per million tokens (dollars) with --prices HIT,MISS,OUTPUT or with prices in the config file plastic.config.json.",
   "The environment variable DEEPSEEK_API_KEY is not set, and no API key is saved for {0}.",
+  "openai-compatible requires a base URL. Set --base-url or baseUrl in plastic.config.json.",
   "Run plastic in a terminal to set up the provider and API key, or set the variable as follows, then run again.",
   "API key",
   "Model: {0}",

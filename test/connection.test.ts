@@ -1,0 +1,150 @@
+// API key and endpoint resolution: provider-scoped keys, openai-compatible base URLs, and merged settings.
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { choose, resolveConnection } from "../src/cli/connection.ts";
+import { type CliContext, type CliOptions, UsageError } from "../src/cli/context.ts";
+import { Credentials } from "../src/cli/credentials.ts";
+import { AiSdkClient } from "../src/model/ai-sdk.ts";
+
+const DEEPSEEK = "sk-deepseek-test-12345";
+const OPENAI = "sk-openai-test-12345";
+const ANTHROPIC = "sk-anthropic-test-12345";
+const GEMINI = "sk-gemini-test-12345";
+const SAVED = "sk-saved-origin-12345";
+
+function withDir(use: (dir: string) => void) {
+  const dir = mkdtempSync(join(tmpdir(), "pf-conn-"));
+  try {
+    use(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function makeContext(dir: string, env: Record<string, string | undefined>, options: CliOptions = {}): CliContext {
+  return {
+    deps: { projectRoot: dir, cwd: dir, env } as CliContext["deps"],
+    options,
+    credentials: new Credentials(dir, env),
+    home: dir,
+    dbPath: join(dir, "plastic.db"),
+    redact: (v) => v,
+    say: () => {},
+    note: () => {},
+  };
+}
+
+function saveCredentials(dir: string, value: unknown) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "credentials.json"), JSON.stringify(value));
+}
+
+test("公式ホストには、そのプロバイダーのキーだけを送り、DEEPSEEK_API_KEY は送らない", () => {
+  withDir((dir) => {
+    const creds = new Credentials(dir, { DEEPSEEK_API_KEY: DEEPSEEK, OPENAI_API_KEY: OPENAI, ANTHROPIC_API_KEY: ANTHROPIC, GEMINI_API_KEY: GEMINI });
+    assert.equal(creds.keyFor(new URL("https://api.deepseek.com")), DEEPSEEK);
+    assert.equal(creds.keyFor(new URL("https://api.openai.com/v1")), OPENAI);
+    assert.equal(creds.keyFor(new URL("https://api.anthropic.com/v1")), ANTHROPIC);
+    assert.equal(creds.keyFor(new URL("https://generativelanguage.googleapis.com/v1beta")), GEMINI);
+
+    const onlyDeepSeek = new Credentials(dir, { DEEPSEEK_API_KEY: DEEPSEEK });
+    assert.equal(onlyDeepSeek.keyFor(new URL("https://api.openai.com/v1")), "");
+    assert.equal(onlyDeepSeek.keyFor(new URL("https://api.anthropic.com/v1")), "");
+    assert.equal(onlyDeepSeek.keyFor(new URL("https://generativelanguage.googleapis.com/v1beta")), "");
+    assert.equal(onlyDeepSeek.keyFor(new URL("https://router.example/v1")), DEEPSEEK);
+  });
+});
+
+test("DEEPSEEK_API_KEY があっても credentials.json を読み、保存した接続先と他オリジンのキーを使う", () => {
+  withDir((dir) => {
+    saveCredentials(dir, {
+      provider: "openai",
+      keys: { "https://api.openai.com": SAVED, "https://api.deepseek.com": SAVED },
+    });
+    const ctx = makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK }, { prices: "0.1,1,2" });
+    assert.equal(ctx.credentials.provider, "openai");
+    const conn = resolveConnection(ctx);
+    assert.equal(conn.destination.hostname, "api.openai.com");
+    assert.equal(conn.model.apiKey, SAVED);
+    assert.equal(conn.model.provider, "openai");
+  });
+});
+
+test("--provider openai は OPENAI_API_KEY か保存キーを要求し、DeepSeek のキーでは始めない", () => {
+  withDir((dir) => {
+    const missing = makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK }, { provider: "openai", prices: "0.1,1,2" });
+    assert.throws(() => resolveConnection(missing), (err: unknown) => err instanceof UsageError && /OPENAI_API_KEY/.test(err.message));
+
+    const ok = makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK, OPENAI_API_KEY: OPENAI }, { provider: "openai", model: "gpt-6.2-sol" });
+    const conn = resolveConnection(ok);
+    assert.equal(conn.model.apiKey, OPENAI);
+    assert.equal(conn.destination.hostname, "api.openai.com");
+  });
+});
+
+test("環境変数のキーは、同じ接続先の保存キーより優先する", () => {
+  withDir((dir) => {
+    saveCredentials(dir, { provider: "deepseek", keys: { "https://api.deepseek.com": SAVED } });
+    const creds = new Credentials(dir, { DEEPSEEK_API_KEY: DEEPSEEK });
+    assert.equal(creds.keyFor(new URL("https://api.deepseek.com")), DEEPSEEK);
+    assert.equal(creds.envNameFor(new URL("https://api.deepseek.com")), "DEEPSEEK_API_KEY");
+  });
+});
+
+test("openai-compatible は base URL がなければ拒否し、--provider 指定でも設定ファイルの baseUrl を残す", () => {
+  withDir((dir) => {
+    writeFileSync(join(dir, "plastic.config.json"), JSON.stringify({ provider: "openai-compatible" }));
+    const missing = makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK });
+    assert.throws(() => resolveConnection(missing), /openai-compatible requires a base URL/);
+
+    writeFileSync(
+      join(dir, "plastic.config.json"),
+      JSON.stringify({ provider: "openai-compatible", baseUrl: "https://router.example/v1", model: "cfg-model", prices: "0.1,1,2" }),
+    );
+    const merged = makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK }, { provider: "openai-compatible" });
+    const chosen = choose(merged);
+    assert.equal(chosen.baseUrl, "https://router.example/v1");
+    assert.equal(chosen.modelName, "cfg-model");
+    const conn = resolveConnection(merged);
+    assert.equal(conn.destination.host, "router.example");
+    assert.equal(conn.model.apiKey, DEEPSEEK);
+    assert.equal(conn.model.baseUrl, "https://router.example/v1");
+  });
+});
+
+test("設定ファイルの named provider は、公式の接続先を使う", () => {
+  withDir((dir) => {
+    writeFileSync(join(dir, "plastic.config.json"), JSON.stringify({ provider: "openai", model: "gpt-6.2-sol", prices: "0.1,2,10" }));
+    const conn = resolveConnection(makeContext(dir, { OPENAI_API_KEY: OPENAI }));
+    assert.equal(conn.destination.hostname, "api.openai.com");
+    assert.equal(conn.model.apiKey, OPENAI);
+    assert.equal(conn.model.baseUrl, "https://api.openai.com/v1");
+  });
+});
+
+test("role の別公式ホストには、メインの DeepSeek キーを流用しない", () => {
+  withDir((dir) => {
+    writeFileSync(
+      join(dir, "plastic.config.json"),
+      JSON.stringify({
+        provider: "deepseek",
+        model: "deepseek-flash",
+        roles: { hunter: { provider: "openai", baseUrl: "https://api.openai.com/v1", model: "gpt-5.4-mini", prices: "0.075,0.75,4.5" } },
+      }),
+    );
+    assert.throws(
+      () => resolveConnection(makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK })),
+      (err: unknown) => err instanceof UsageError && /roles\.hunter/.test(err.message) && /api\.openai\.com/.test(err.message),
+    );
+    const conn = resolveConnection(makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK, OPENAI_API_KEY: OPENAI }));
+    assert.equal(conn.model.apiKey, DEEPSEEK);
+    assert.equal(conn.roleModels?.hunter?.apiKey, OPENAI);
+  });
+});
+
+test("openai-compatible の AiSdkClient は base URL なしでは作らない", () => {
+  assert.throws(() => new AiSdkClient({ provider: "openai-compatible", apiKey: DEEPSEEK, model: "x" }), /base URL/);
+});

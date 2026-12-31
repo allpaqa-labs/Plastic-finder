@@ -109,7 +109,7 @@ export const PROVIDER_LABEL = "Provider and API key";
 function providerRow(source: ProviderSettings): ProviderRow {
   try {
     const { now, env, unsaved } = source.info();
-    if (env) return { value: "DEEPSEEK_API_KEY", tone: "dim", open: false };
+    if (env) return { value: env, tone: "dim", open: true };
     if (!now.saved) return { value: t("no API key"), tone: "warn", open: true };
     if (unsaved) return { value: t("API key set"), tone: "warn", open: true };
     return { value: t("API key set"), tone: "accent", open: true };
