@@ -852,6 +852,35 @@ test("hunter は担当ファイル読了前に intensity=light、読了後に in
   );
   assert.deepEqual(hunterEfforts, ["light", "normal"]);
   assert.ok(hunterMaxTokens.every((n) => n <= 16_000));
+  assert.ok(model.requests.filter((req) => roleOf(req) === "chief").every((req) => req.intensity === "high"));
+});
+
+test("chief は deep モードの全段階で intensity=deep を使う", async () => {
+  const { project } = fakeProject({ "src/a.ts": linesOf(40) });
+  let chiefTurn = 0;
+  const model = new ScriptedModel((req) => {
+    if (roleOf(req) === "chief") {
+      chiefTurn++;
+      if (chiefTurn === 1) {
+        return {
+          text: "",
+          calls: [{ name: "plan_submit", input: { units: [{ title: "A", files: ["src/a.ts"], lens: "all", riskWeight: 5, reason: "main" }], rationale: "r" } }],
+        };
+      }
+      if (chiefTurn === 2) return { text: "", calls: [{ name: "unit_dispatch", input: {} }] };
+      if (chiefTurn === 3) return { text: "", calls: [{ name: "agents_wait", input: {} }] };
+      return { text: "", calls: [{ name: "scan_finish", input: { summary: "done" } }] };
+    }
+    if (roleOf(req) === "hunter") return { text: "", calls: [{ name: "read_file", input: { path: "src/a.ts" } }, { name: "agent_finish", input: { report: "No candidates" } }] };
+    return { text: "", calls: [{ name: "agent_finish", input: { report: "done" } }] };
+  });
+  await runScan(
+    { project, model, judge: judgeWith("confirmed").judge, collectProfile: fakeProfile, store: fakeStore().store },
+    { runId: "r-chief-deep", target: "/t/app", budgetUsd: 1, maxParallel: 1, mode: "deep", signal: never },
+  );
+  const chief = model.requests.filter((req) => roleOf(req) === "chief");
+  assert.ok(chief.length >= 3);
+  assert.ok(chief.every((req) => req.intensity === "deep"));
 });
 
 test("verifier は候補箇所読了前に intensity=light、読了後に intensity=normal へ切り替える", async () => {

@@ -140,12 +140,13 @@ Plastic Finder merges config the way OpenCode does: user config first, then proj
 | `stream` | Set `false` to disable streaming responses |
 | `roles` | Per-role model overrides for `chief`, `mapper`, `hunter`, and `verifier`. A role may set its own `baseUrl`, `env`, and `apiKey` |
 
-Reasoning effort is not a config key. A config file that still contains `effort` is rejected. The scan mode and each agent phase choose an abstract intensity (`light`, `normal`, or `deep`). The provider layer maps that intensity to the values the selected model actually accepts. Custom `openai-compatible` endpoints do not receive an effort parameter.
+Reasoning effort is not a config key. A config file that still contains `effort` is rejected. The scan mode and each agent phase choose an abstract intensity (`light`, `normal`, `high`, or `deep`). The provider layer maps that intensity to the values the selected model actually accepts. Custom `openai-compatible` endpoints do not receive an effort parameter.
 
 | Intensity | DeepSeek | OpenAI | Anthropic | Gemini Neon / Hydrogen | Gemini Carbon / 3.8 Flash |
 |---|---|---|---|---|---|
 | `light` | `low` | `low` | `low` | `low` | `low` |
 | `normal` | `high` | `high` | `high` | `high` | `medium` |
+| `high` | `high` | `high` | `high` | `high` | `high` |
 | `deep` | `max` | `max` | `max` | `xhigh` | `high` |
 
 - DeepSeek documents `low` / `high` / `max`. `medium` is mapped to `high` by the API. DeepSeek recommends `high` for daily agent work and `max` for complex tasks. [Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/), [changelog](https://api-docs.deepseek.com/updates/).
@@ -155,13 +156,16 @@ Reasoning effort is not a config key. A config file that still contains `effort`
 
 | Mode and phase | Intensity |
 |---|---|
-| Mapper, and chief while units or verifiers are still active | `light` |
-| Quick: chief planning, hunter | `light` |
+| Mapper | `light` |
+| Quick and standard: chief, every phase including dispatch and wait | `high` |
+| Quick: hunter | `light` |
 | Quick: verifier after reading the target lines | `normal` |
-| Standard: chief planning, hunter after coverage, verifier after reading | `normal` |
+| Standard: hunter after coverage, verifier after reading | `normal` |
 | Standard: hunter before coverage, verifier before reading | `light` |
-| Deep: chief planning, hunter, verifier | `deep` |
+| Deep: chief, hunter, verifier | `deep` |
 | After a truncated response | `light` |
+
+`high` always sends the vendor's literal `high`. On Gemini Carbon and 3.8 Flash that differs from hunter/verifier `normal`, which sends `medium`.
 
 Example custom endpoint:
 

@@ -139,14 +139,14 @@ test("Anthropic: Messages API で思考・ツール呼び出し・キャッシ�
 
 test("各プロバイダーは抽象的な intensity を、そのモデルが受け付ける値へ写す", async (t) => {
   const cases: Array<{ provider: ProviderKind; model: string; read: (body: any) => unknown; expect: Record<string, string> }> = [
-    { provider: "deepseek", model: "deepseek-flash", read: (body) => body.reasoning_effort, expect: { light: "low", normal: "high", deep: "max" } },
-    { provider: "openai", model: "gpt-6.3-astra", read: (body) => body.reasoning?.effort, expect: { light: "low", normal: "high", deep: "max" } },
-    { provider: "anthropic", model: "claude-sonnet-5-6", read: (body) => body.output_config?.effort, expect: { light: "low", normal: "high", deep: "max" } },
-    { provider: "google", model: "gemini-4-neon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { light: "low", normal: "high", deep: "xhigh" } },
-    { provider: "google", model: "gemini-4-carbon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { light: "low", normal: "medium", deep: "high" } },
+    { provider: "deepseek", model: "deepseek-flash", read: (body) => body.reasoning_effort, expect: { light: "low", normal: "high", high: "high", deep: "max" } },
+    { provider: "openai", model: "gpt-6.3-astra", read: (body) => body.reasoning?.effort, expect: { light: "low", normal: "high", high: "high", deep: "max" } },
+    { provider: "anthropic", model: "claude-sonnet-5-6", read: (body) => body.output_config?.effort, expect: { light: "low", normal: "high", high: "high", deep: "max" } },
+    { provider: "google", model: "gemini-4-neon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { light: "low", normal: "high", high: "high", deep: "xhigh" } },
+    { provider: "google", model: "gemini-4-carbon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { light: "low", normal: "medium", high: "high", deep: "high" } },
   ];
   for (const c of cases) {
-    for (const intensity of ["light", "normal", "deep"] as const) {
+    for (const intensity of ["light", "normal", "high", "deep"] as const) {
       let seen: any;
       const client = await serve(t, c.provider, c.model, (_r, res, body) => {
         seen = body;

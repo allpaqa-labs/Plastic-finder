@@ -266,13 +266,8 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
       }),
     ],
     budget: state.reserve,
-    // Use the mode's intensity for planning and final wrap-up, and drop to light during routine dispatch/wait loops.
-    intensity: () => {
-      if (!state.plan) return state.modeProfile.chiefPlanIntensity;
-      const activeUnits = [...state.units.values()].some((u) => u.status === "pending" || u.status === "running" || u.queued);
-      const activeVerifiers = [...state.candidates.values()].some((c) => c.running || state.verifiable(c));
-      return activeUnits || activeVerifiers ? "light" : state.modeProfile.chiefPlanIntensity;
-    },
+    // Chief stays at the mode's intensity for planning, dispatch, wait, and wrap-up.
+    intensity: () => state.modeProfile.chiefIntensity,
     maxTokens: 16_000,
     maxTurns: 200,
     wrapUp:

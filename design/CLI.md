@@ -87,9 +87,9 @@
 - `running` の調査を開くと、途中の結果と、いつ時点のものかを出す。終わるまで `/verify` は断る。
 - 文を打つとフォルダの場所か、GitHubの公開リポジトリのURLになる。同じ名前のフォルダが実在すれば、そちらを優先する。URLは、上限と同意を尋ねた後に取得する。コマンドと一致しなければ、`/` で始まっていても場所として扱う。
 - モデル(必要な場合)、スキャン深度(`Quick` / `Standard` / `Deep`、選んだ値は次回の既定として保存)、費用の上限、(初めての送り先なら)コードを送ることへの同意、の順に尋ねる。同意は「Cancel」を選んだ状態で出し、続けて押したEnterで同意したことにしない。`Shift+Tab` で前の段に戻れる。
-- 推論の強さは利用者が選ばない。スキャン深度と各担当者の段階が、ベンダーに依存しない強度 `light` / `normal` / `deep` を決める。プロバイダー層が、そのモデルの公式に受け付ける値へ写す。`plastic.config.json` の `effort` は受け付けず、残っている設定は読み込みエラーにする。OpenAI 互換のカスタム接続先には effort を送らない。
-- 写像は DeepSeek が `low` / `high` / `max`（[Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/)）、OpenAI が Responses API の `low` / `high` / `max`（[Reasoning](https://developers.openai.com/api/docs/guides/reasoning)）、Anthropic が adaptive thinking と `low` / `high` / `max`（[Effort](https://platform.claude.com/docs/en/build-with-claude/effort)）、Gemini は Neon / Hydrogen が `low` / `high` / `xhigh`、Carbon / 3.8 Flash が `low` / `medium` / `high`（[Gemini thinking](https://ai.google.dev/gemini-api/docs/thinking)）。
-- `quick` の hunter は `light`、読了後の verifier は `normal`。`standard` は読了前が `light`、計画と読了後が `normal`。`deep` の計画・hunter・verifier は `deep`。mapper と、単位や検証が動いている間の chief は `light`。応答が打ち切られたら `light` に下げる。
+- 推論の強さは利用者が選ばない。スキャン深度と各担当者の段階が、ベンダーに依存しない強度 `light` / `normal` / `high` / `deep` を決める。プロバイダー層が、そのモデルの公式に受け付ける値へ写す。`plastic.config.json` の `effort` は受け付けず、残っている設定は読み込みエラーにする。OpenAI 互換のカスタム接続先には effort を送らない。
+- 写像は DeepSeek が `low` / `high` / `max`（[Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/)）、OpenAI が Responses API の `low` / `high` / `max`（[Reasoning](https://developers.openai.com/api/docs/guides/reasoning)）、Anthropic が adaptive thinking と `low` / `high` / `max`（[Effort](https://platform.claude.com/docs/en/build-with-claude/effort)）、Gemini は Neon / Hydrogen が `low` / `high` / `xhigh`、Carbon / 3.8 Flash が `low` / `medium` / `high`（[Gemini thinking](https://ai.google.dev/gemini-api/docs/thinking)）。`high` はどのモデルでも文字どおりの `high`。Carbon / 3.8 Flash の hunter と verifier の `normal` だけが `medium`。
+- chief は `quick` と `standard` で全段階 `high`、`deep` で全段階 `deep`（そのモデルの上限。`max` があれば `max`、なければ `xhigh`、それもなければそのモデルの最高）。派遣や待機のあいだも下げない。`quick` の hunter は `light`、読了後の verifier は `normal`。`standard` は読了前が `light`、読了後が `normal`。`deep` の hunter と verifier は `deep`。mapper は `light`。応答が打ち切られたら `light` に下げる。
 - 調査を始められなければ、理由を出してこの画面に戻る。`/new` でいつでも戻れる(調査中と検証中を除く)。
 
 ## 接続先とAPIキーの設定

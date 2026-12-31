@@ -30,8 +30,8 @@ export interface ScanModeProfile {
   hunterMaxTurns: (fileCount: number) => number;
   /** Maximum turns for a verifier agent. */
   verifierMaxTurns: number;
-  /** Reasoning intensity for chief during planning and final summary phases. */
-  chiefPlanIntensity: Intensity;
+  /** Reasoning intensity for every chief phase, including dispatch and wait loops. */
+  chiefIntensity: Intensity;
   /** Reasoning intensity for hunter before/after meeting the read coverage threshold. */
   hunterIntensity: (readEnough: boolean) => Intensity;
   /** Reasoning intensity for verifier before/after reading the target lines. */
@@ -54,7 +54,7 @@ export const SCAN_MODES: Readonly<Record<ScanMode, ScanModeProfile>> = {
     maxMappers: 2,
     hunterMaxTurns: (fileCount) => Math.min(35, Math.max(20, fileCount + 8)),
     verifierMaxTurns: 25,
-    chiefPlanIntensity: "light",
+    chiefIntensity: "high",
     hunterIntensity: () => "light",
     verifierIntensity: (readTarget) => (readTarget ? "normal" : "light"),
     defaultBudgetIndex: 0,
@@ -72,7 +72,7 @@ export const SCAN_MODES: Readonly<Record<ScanMode, ScanModeProfile>> = {
     maxMappers: 4,
     hunterMaxTurns: (fileCount) => Math.min(60, Math.max(35, fileCount + 12)),
     verifierMaxTurns: 40,
-    chiefPlanIntensity: "normal",
+    chiefIntensity: "high",
     hunterIntensity: (readEnough) => (readEnough ? "normal" : "light"),
     verifierIntensity: (readTarget) => (readTarget ? "normal" : "light"),
     defaultBudgetIndex: 1,
@@ -90,7 +90,7 @@ export const SCAN_MODES: Readonly<Record<ScanMode, ScanModeProfile>> = {
     maxMappers: 8,
     hunterMaxTurns: (fileCount) => Math.min(80, Math.max(40, fileCount + 15)),
     verifierMaxTurns: 50,
-    chiefPlanIntensity: "deep",
+    chiefIntensity: "deep",
     hunterIntensity: () => "deep",
     verifierIntensity: () => "deep",
     defaultBudgetIndex: 2,
