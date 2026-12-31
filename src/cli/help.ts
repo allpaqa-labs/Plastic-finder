@@ -46,17 +46,19 @@ Config file:
   provider openai-compatible requires baseUrl.
 
 Environment variables:
-  DEEPSEEK_API_KEY      API key for DeepSeek, and for custom / openai-compatible endpoints.
-                        Not sent to OpenAI, Anthropic, or Google. Overrides a saved DeepSeek key.
+  DEEPSEEK_API_KEY      API key for api.deepseek.com only (overrides a saved DeepSeek key)
   OPENAI_API_KEY        API key for OpenAI (overrides a saved OpenAI key)
   ANTHROPIC_API_KEY     API key for Anthropic (overrides a saved Anthropic key)
   GEMINI_API_KEY        API key for Gemini (GOOGLE_GENERATIVE_AI_API_KEY also works)
+  OPENAI_COMPATIBLE_API_KEY
+                        API key for custom / openai-compatible endpoints
   PLASTIC_HOME          Where runs are saved. Default is runs/ in plastic-finder
 
 Connection and key precedence:
   Destination: --provider / --base-url / --model, then the provider saved in credentials.json,
   then plastic.config.json, then DeepSeek. Settings are merged; a flag does not discard unrelated config fields.
   API key: the destination provider's environment variable, then a key saved for that origin.
+  Custom endpoints use OPENAI_COMPATIBLE_API_KEY or a saved origin key. DEEPSEEK_API_KEY is only for api.deepseek.com.
   openai-compatible needs an explicit base URL.
 
 Exit codes (scan / verify):

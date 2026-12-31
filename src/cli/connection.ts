@@ -116,8 +116,8 @@ export function resolveConnection(context: CliContext): Connection {
   if (!key) {
     const envVar = envKeyName(destination, provider);
     throw new MissingKeyError(
-      envVar === "DEEPSEEK_API_KEY"
-        ? `${t("The environment variable DEEPSEEK_API_KEY is not set, and no API key is saved for {0}.", destination.host)}\n${t("Run plastic in a terminal to set up the provider and API key, or set the variable as follows, then run again.")}\n  export DEEPSEEK_API_KEY=(${t("API key")})`
+      envVar === "DEEPSEEK_API_KEY" || envVar === "OPENAI_COMPATIBLE_API_KEY"
+        ? `${t(envVar === "DEEPSEEK_API_KEY" ? "The environment variable DEEPSEEK_API_KEY is not set, and no API key is saved for {0}." : "The environment variable OPENAI_COMPATIBLE_API_KEY is not set, and no API key is saved for {0}.", destination.host)}\n${t("Run plastic in a terminal to set up the provider and API key, or set the variable as follows, then run again.")}\n  export ${envVar}=(${t("API key")})`
         : `The environment variable ${envVar} is not set, and no API key is saved for ${destination.host}.\n${t("Run plastic in a terminal to set up the provider and API key, or set the variable as follows, then run again.")}\n  export ${envVar}=(${t("API key")})`,
     );
   }
@@ -197,7 +197,8 @@ export function envKeyName({ hostname }: URL, provider?: ProviderKind): string {
   if (host === "api.openai.com" || provider === "openai") return "OPENAI_API_KEY";
   if (host === "api.anthropic.com" || provider === "anthropic") return "ANTHROPIC_API_KEY";
   if (host === "generativelanguage.googleapis.com" || provider === "google") return "GEMINI_API_KEY";
-  return "DEEPSEEK_API_KEY";
+  if (host === "api.deepseek.com") return "DEEPSEEK_API_KEY";
+  return "OPENAI_COMPATIBLE_API_KEY";
 }
 
 export const describeConnection = ({ model }: Connection): string[] => [

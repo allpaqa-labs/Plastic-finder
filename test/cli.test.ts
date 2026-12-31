@@ -92,7 +92,7 @@ function setup(options: Setup = {}) {
     close: async () => void state.closed++,
   } as unknown as ProjectSandbox;
   const deps: CliDeps = {
-    env: { DEEPSEEK_API_KEY: KEY, PLASTIC_HOME: home, ...options.env },
+    env: { DEEPSEEK_API_KEY: KEY, OPENAI_COMPATIBLE_API_KEY: KEY, PLASTIC_HOME: home, ...options.env },
     cwd: base,
     projectRoot: base,
     stdin,

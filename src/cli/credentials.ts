@@ -56,7 +56,8 @@ const ENV_KEYS: Readonly<Record<Exclude<ProviderKind, "openai-compatible">, read
   google: ["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"],
 };
 
-const OFFICIAL_HOSTS = new Set(Object.keys(HOST_PROVIDER));
+/** Dedicated env var for custom / openai-compatible endpoints, analogous to LiteLLM's OPENAI_LIKE_API_KEY. */
+export const COMPATIBLE_API_KEY = "OPENAI_COMPATIBLE_API_KEY";
 const savedSchema = z.object({
   provider: z
     .union([
@@ -91,7 +92,7 @@ export class Credentials {
   constructor(home: string, env: Record<string, string | undefined>) {
     this.path = join(home, "credentials.json");
     const trimmed: Record<string, string> = {};
-    for (const name of ["DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"]) {
+    for (const name of ["DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", COMPATIBLE_API_KEY]) {
       const value = env[name]?.trim() ?? "";
       if (!value) continue;
       trimmed[name] = value;
@@ -121,7 +122,8 @@ export class Credentials {
    * API key allowed for this destination.
    * Official hosts accept only that provider's env var or a key saved for the origin.
    * Named openai/anthropic/google providers keep using their own env var even with a custom --base-url.
-   * Custom / openai-compatible hosts use a saved origin key, then DEEPSEEK_API_KEY (compatibility with existing DeepSeek-default CLI usage).
+   * Other custom / openai-compatible hosts use OPENAI_COMPATIBLE_API_KEY, then a key saved for that origin.
+   * DEEPSEEK_API_KEY is used only for api.deepseek.com.
    * Env keys win over saved keys for the same destination.
    */
   keyFor(url: URL, provider?: ProviderKind): string {
@@ -149,11 +151,9 @@ export class Credentials {
       if (env) return { key: env.value, env: env.name };
       return { key: this.#saved.keys[origin] ?? "", env: "" };
     }
-    const saved = this.#saved.keys[origin];
-    if (saved) return { key: saved, env: "" };
-    // Compatibility: custom endpoints historically accepted DEEPSEEK_API_KEY, matching this CLI's DeepSeek default.
-    if (!OFFICIAL_HOSTS.has(host) && this.#env.DEEPSEEK_API_KEY) return { key: this.#env.DEEPSEEK_API_KEY, env: "DEEPSEEK_API_KEY" };
-    return { key: "", env: "" };
+    const env = this.#envValue([COMPATIBLE_API_KEY]);
+    if (env) return { key: env.value, env: env.name };
+    return { key: this.#saved.keys[origin] ?? "", env: "" };
   }
 
   /** Preserves the current provider when `provider` is omitted, and preserves existing keys when `key` is empty. */

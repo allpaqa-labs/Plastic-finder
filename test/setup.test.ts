@@ -372,6 +372,9 @@ test("環境変数のキーは、その接続先の保存キーより優先し�
     assert.ok(!show(at).includes(OTHER));
   }), 0);
   assert.equal(await s.cli("scan", "target", "--yes", "--plain"), 0);
+  assert.equal(await s.cli("scan", "target", "--yes", "--plain", "--base-url", "https://any.example", "--prices", "1,1,1"), 2);
+  assert.match(s.state.err, /OPENAI_COMPATIBLE_API_KEY is not set/);
+  s.deps.env.OPENAI_COMPATIBLE_API_KEY = OTHER;
   assert.equal(await s.cli("scan", "target", "--yes", "--plain", "--base-url", "https://any.example", "--prices", "1,1,1"), 0);
   assert.deepEqual(s.state.sent.map((o) => [o.apiKey, o.baseUrl]), [[OTHER, undefined], [OTHER, "https://any.example"]]);
   assert.equal(readFileSync(s.file, "utf8"), before);

@@ -60,6 +60,7 @@ function cli(ws: Ws, args: string[], options: { detached?: boolean; timeoutMs?: 
       HOME: process.env.HOME,
       TMPDIR: ws.temp,
       DEEPSEEK_API_KEY: KEY,
+      OPENAI_COMPATIBLE_API_KEY: KEY,
       PLASTIC_HOME: ws.home,
       MSB_HOME: join(root, ".msb"),
     },
