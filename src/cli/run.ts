@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parseScanMode } from "../agents/mode.ts";
+import { parseWorkerEffort } from "../model/intensity.ts";
 import type { CollectProfile, JudgeRepro, OpenProject } from "../contracts.ts";
 import { displayLang, t } from "../i18n/index.ts";
 import type { Prices, ProviderKind } from "../model/ai-sdk.ts";
@@ -50,9 +51,9 @@ export interface CliDeps {
   exit: (code: number) => void;
 }
 
-const SCAN_OPTS = ["budget", "parallel", "out", "yes", "plain", "provider", "base-url", "model", "prices", "allow-internet", "mode"];
-const VERIFY_OPTS = ["budget", "parallel", "yes", "plain", "provider", "base-url", "model", "prices", "id", "severity", "allow-internet"];
-const START_OPTS = ["parallel", "out", "yes", "provider", "base-url", "model", "prices", "allow-internet", "mode"];
+const SCAN_OPTS = ["budget", "parallel", "out", "yes", "plain", "provider", "base-url", "model", "prices", "allow-internet", "mode", "effort"];
+const VERIFY_OPTS = ["budget", "parallel", "yes", "plain", "provider", "base-url", "model", "prices", "id", "severity", "allow-internet", "effort"];
+const START_OPTS = ["parallel", "out", "yes", "provider", "base-url", "model", "prices", "allow-internet", "mode", "effort"];
 const ALLOWED_OPTIONS: Record<string, readonly string[]> = {
   "": START_OPTS,
   scan: SCAN_OPTS,
@@ -99,6 +100,7 @@ export async function run(argv: readonly string[], deps: CliDeps): Promise<numbe
           severity: { type: "string" },
           "allow-internet": { type: "boolean" },
           mode: { type: "string" },
+          effort: { type: "string" },
           help: { type: "boolean", short: "h" },
         },
       });
@@ -113,6 +115,10 @@ export async function run(argv: readonly string[], deps: CliDeps): Promise<numbe
     const parsedMode = values.mode !== undefined ? parseScanMode(values.mode) : undefined;
     if (values.mode !== undefined && !parsedMode) {
       throw new UsageError(t("--mode must be quick, standard, or deep."));
+    }
+    const parsedEffort = values.effort !== undefined ? parseWorkerEffort(values.effort) : undefined;
+    if (values.effort !== undefined && !parsedEffort) {
+      throw new UsageError(t("--effort must be auto, medium, high, or max."));
     }
     const [command, argument, ...extra] = positionals;
     const dbPath = join(home, "plastic.db");

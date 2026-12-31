@@ -8,6 +8,7 @@ import {
   type ToolCall,
 } from "../model/types.ts";
 import type { AgentInfo } from "../contracts.ts";
+import { lowerEffort } from "../model/intensity.ts";
 import { type Budget, BudgetExceededError } from "./budget.ts";
 import { many, rt } from "../i18n/index.ts";
 import { Estimate } from "./estimate.ts";
@@ -133,7 +134,7 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
   let { totalUsd } = budget;
   /** Total spent at the time the root budget limit was last increased. */
   let spentBefore = 0;
-  /** Consecutive truncated responses; drives higher output caps and the lightest reasoning intensity. */
+  /** Consecutive truncated responses; drives higher output caps and one step less reasoning effort. */
   let truncations = 0;
   const estimate = new Estimate(model, JSON.stringify(toolSpecs));
   /** Deferred commit callbacks (e.g., marking lines read), invoked only after the next model reply proves the tool output was delivered. */
@@ -325,7 +326,9 @@ async function callModel(
   // Repeating the same token cap and intensity after a truncation would likely truncate again.
   const wanted = Math.min(RAISED_MAX_TOKENS, (spec.maxTokens ?? DEFAULT_MAX_TOKENS) * 2 ** truncations);
   const specIntensity = typeof spec.intensity === "function" ? spec.intensity(intensityCtx) : spec.intensity;
-  const intensity = truncations > 0 ? "light" : (specIntensity ?? "normal");
+  const chosen = specIntensity ?? "high";
+  // One step down, never below medium. DeepSeek maps medium to high.
+  const intensity = truncations > 0 ? lowerEffort(chosen) : chosen;
   const maxWaitMs = deps.maxRetryWaitMs ?? MAX_RETRY_WAIT_MS;
   let waitedMs = 0;
   let billedAttempts = 0;

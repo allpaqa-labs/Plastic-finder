@@ -665,37 +665,42 @@ test("打っても貼り付けても、コマンドでなければフォルダ�
 });
 
 test("フォルダを決めると深度・上限を尋ね、同意がまだなら続けて尋ねる", () => {
-  let savedSettings = { allowInternet: false, animations: true, mouse: true, scrollSpeed: 3, shortcutHints: true, scanMode: "standard" as "quick" | "standard" | "deep" };
+  let savedSettings: UserSettings = { allowInternet: false, animations: true, mouse: true, scrollSpeed: 3, shortcutHints: true, scanMode: "standard", workerEffort: "auto" };
   const s = send(
     starting({}, { settings: () => savedSettings, setSettings: (next) => (savedSettings = next) }),
     "/home/me/x",
     "\r",
   );
   const depthView = show(s);
-  assert.match(depthView, /\[1 Depth\]\s+2 Budget\s+\[1\/2\][^]*How deeply should plastic scan\?[^]*~\/x[^]*1  Quick[^]*▌ 2  Standard[^]*3  Deep[^]*4  Cancel/);
+  assert.match(depthView, /\[1 Depth\]\s+2 Effort\s+3 Budget\s+\[1\/3\][^]*How deeply should plastic scan\?[^]*~\/x[^]*1  Quick[^]*▌ 2  Standard[^]*3  Deep[^]*4  Cancel/);
   assert.doesNotMatch(depthView, /Past runs|Scan this folder/);
   // Canceling keeps the typed text
   for (const keys of [["4"], [KEY.esc], [KEY.cancel]]) assert.deepEqual([send(s, ...keys).choosing, send(s, ...keys).input], [undefined, "/home/me/x"]);
-  // Choosing Quick(1) persists the setting, advances to budget, and pre-selects $1.00
-  const atBudgetQuick = send(s, "1");
+  // Choosing Quick(1) persists the setting and advances to worker effort
+  const atEffortQuick = send(s, "1");
   assert.equal(savedSettings.scanMode, "quick");
+  assert.match(show(atEffortQuick), /✓ Depth\s+\[2 Effort\]\s+3 Budget\s+\[2\/3\][^]*How hard should workers think\?[^]*~\/x · Quick[^]*▌ 1  Auto[^]*2  Medium[^]*3  High[^]*4  Max[^]*5  Cancel/);
+  // Auto keeps the default and advances to budget, pre-selecting $1.00
+  const atBudgetQuick = send(atEffortQuick, "\r");
+  assert.equal(savedSettings.workerEffort, "auto");
   const choosingView = show(atBudgetQuick);
-  assert.match(choosingView, /✓ Depth\s+\[2 Budget\]\s+\[2\/2\][^]*How much may this scan cost\?[^]*~\/x · Quick[^]*▌ 1  \$1\.00[^]*2  \$5\.00[^]*3  \$10\.00[^]*4  \$50\.00[^]*5  Custom amount[^]*6  Cancel[^]*pauses when it is used up/);
+  assert.match(choosingView, /✓ Depth\s+✓ Effort\s+\[3 Budget\]\s+\[3\/3\][^]*How much may this scan cost\?[^]*~\/x · Quick · Auto[^]*▌ 1  \$1\.00[^]*2  \$5\.00[^]*3  \$10\.00[^]*4  \$50\.00[^]*5  Custom amount[^]*6  Cancel[^]*pauses when it is used up/);
   assert.doesNotMatch(choosingView, /Past runs|Scan this folder/);
   assert.doesNotMatch(choosingView, /about|probably|candidate/);
-  // Shift+Tab returns to depth selection
-  assert.match(show(send(atBudgetQuick, KEY.back)), /How deeply should plastic scan\?[^]*▌ 1  Quick/);
+  // Shift+Tab returns to effort, then to depth
+  assert.match(show(send(atBudgetQuick, KEY.back)), /How hard should workers think\?[^]*▌ 1  Auto/);
+  assert.match(show(send(atBudgetQuick, KEY.back, KEY.back)), /How deeply should plastic scan\?[^]*▌ 1  Quick/);
   // Canceling keeps the typed text
   for (const keys of [["6"], [KEY.esc], [KEY.cancel]]) assert.deepEqual([send(atBudgetQuick, ...keys).choosing, send(atBudgetQuick, ...keys).input], [undefined, "/home/me/x"]);
   const live = send(atBudgetQuick, "\r").live!;
   assert.ok(live.kind === "scan");
   assert.deepEqual([live.target, live.limitUsd, live.mode], ["/home/me/x", 1, "quick"]);
   // Standard(2) pre-selects $5.00; Deep(3) pre-selects $10.00
-  assert.deepEqual([send(s, "2", "\r").live?.limitUsd, (send(s, "2", "\r").live as { mode?: string })?.mode], [5, "standard"]);
-  assert.deepEqual([send(s, "3", "\r").live?.limitUsd, (send(s, "3", "\r").live as { mode?: string })?.mode], [10, "deep"]);
+  assert.deepEqual([send(s, "2", "\r", "\r").live?.limitUsd, (send(s, "2", "\r", "\r").live as { mode?: string })?.mode], [5, "standard"]);
+  assert.deepEqual([send(s, "3", "\r", "\r").live?.limitUsd, (send(s, "3", "\r", "\r").live as { mode?: string })?.mode], [10, "deep"]);
   assert.equal(send(atBudgetQuick, "4").live?.limitUsd, 50);
   assert.equal(send(atBudgetQuick, "5", ..."25", "\r").live?.limitUsd, 25);
-  const asked = send(starting({}, { consent: () => CONSENT }), "\r", "1", "1");
+  const asked = send(starting({}, { consent: () => CONSENT }), "\r", "1", "\r", "1");
   assert.match(show(asked), /Send the code to api\.example\.com\?[^]*will be sent to[^]*Nothing is known[^]*Check the terms[^]*  Agree and start[^]*▌ Cancel/);
   // Rapid Enter or digit presses do not accidentally grant consent
   for (const key of ["\r", KEY.esc, KEY.cancel]) assert.deepEqual([send(asked, key).choosing, send(asked, key).live, send(asked, key).starting], [undefined, undefined, true]);
@@ -703,10 +708,10 @@ test("フォルダを決めると深度・上限を尋ね、同意がまだな�
   const agreed = send(asked, KEY.up, "\r");
   assert.deepEqual([agreed.live?.limitUsd, agreed.agreed], [1, "api.example.com"]);
   // If consent details overflow, they can be paged through to the end
-  const long = send(starting({}, { consent: () => ({ host: "h", details: Array.from({ length: 30 }, (_, i) => `detail-${i}.`) }) }, 60, 20), "\r", "1", "1");
+  const long = send(starting({}, { consent: () => ({ host: "h", details: Array.from({ length: 30 }, (_, i) => `detail-${i}.`) }) }, 60, 20), "\r", "1", "\r", "1");
   assert.match(show(long), /detail-0\.[^]*more lines \(pgdn\)[^]*Agree and start[^]*▌ Cancel/);
   assert.match(show(send(long, ...Array<string>(12).fill(KEY.pageDown))), /detail-29\.[^]*pgup[^]*▌ Cancel/);
-  const wrong = send(starting({}, { consent: () => { throw new Error("bad --base-url"); } }), "\r", "\r", "\r");
+  const wrong = send(starting({}, { consent: () => { throw new Error("bad --base-url"); } }), "\r", "\r", "\r", "\r");
   assert.match(show(wrong), /The scan could not start[^]*bad --base-url/);
   assert.equal(send(resize(s, 50, 10), "\r", "2").live, undefined);
 });
@@ -2270,15 +2275,15 @@ test("開始画面から続けて2回調べられ、始められなければ理�
   };
   const done = showResults(t.streams, src, { start: true });
   assert.match(lastFrame(t), /Scan this folder/);
-  t.keys("\r", "\r", "\r", "\r");
+  t.keys("\r", "\r", "\r", "\r", "\r");
   assert.deepEqual(agreed, []);
-  t.keys("\r", "\r", "\r", KEY.up, "\r");
+  t.keys("\r", "\r", "\r", "\r", KEY.up, "\r");
   await settled();
   assert.deepEqual(agreed, ["api.example.com"]);
   assert.match(lastFrame(t), /The scan could not start[^]*no API key/);
   refuse = false;
   for (const [i, [path, depthKey, depthName]] of ([["/t/one", "1", "quick"], ["/t/two", "3", "deep"]] as const).entries()) {
-    t.keys(`\x1b[200~${path}\x1b[201~`, "\r", depthKey, "1");
+    t.keys(`\x1b[200~${path}\x1b[201~`, "\r", depthKey, "\r", "1");
     assert.equal(started[i], `${path} 1 ${depthName}`);
     jobs[i]!.emit({ type: "ready" });
     await settled();
@@ -2304,7 +2309,7 @@ test("/setting で説明行を押しても項目は切り替わらず、モー�
   const rows = show(at).split("\n");
   const centerCol = Math.floor(at.w / 2);
   for (const [y, line] of rows.entries()) {
-    if (line.includes("│") && !/Allow internet|Animations|Mouse|Scroll speed|Shortcut hints|Scan mode|esc/.test(line)) {
+      if (line.includes("│") && !/Allow internet|Animations|Mouse|Scroll speed|Shortcut hints|Scan mode|Worker effort|esc/.test(line)) {
       at = send(at, `\x1b[<0;${centerCol};${y + 1}M`);
       assert.ok(at.configuring, `row ${y} should not close modal`);
     }

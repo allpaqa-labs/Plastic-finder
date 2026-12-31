@@ -198,7 +198,7 @@ test("runAgent は動的 effort と roleModels を使い分ける", async () => 
       system: "sys",
       task: "task",
       budget: new Budget(1),
-      intensity: ({ turns }) => (turns === 1 ? "normal" : "light"),
+      intensity: ({ turns }) => (turns === 1 ? "high" : "medium"),
       tools: [
         defineTool({ name: "ping", description: "ping", input: z.object({}), execute: () => "pong" }),
         defineTool({ name: "done", description: "done", input: z.object({ out: z.string() }), finishes: true, execute: ({ out }) => out }),
@@ -212,7 +212,7 @@ test("runAgent は動的 effort と roleModels を使い分ける", async () => 
   assert.equal(mainModel.requests.length, 0);
   assert.deepEqual(
     chiefModel.requests.map((r) => r.intensity),
-    ["normal", "light"],
+    ["high", "medium"],
   );
 });
 
@@ -821,7 +821,7 @@ test("restoreTarget は checkpoint() メソッドを持つ Snapshot でも Snaps
   assert.equal(restoreTarget(createResult as never), createdCheckpoint);
 });
 
-test("hunter は担当ファイル読了前に intensity=light、読了後に intensity=normal へ切り替える", async () => {
+test("hunter は auto で effort を省略すると high を使い、作業中は変えない", async () => {
   const { project } = fakeProject({ "src/a.ts": linesOf(40) });
   let hunterTurn = 0;
   let chiefTurn = 0;
@@ -850,9 +850,41 @@ test("hunter は担当ファイル読了前に intensity=light、読了後に in
     { project, model, judge: judgeWith("confirmed").judge, collectProfile: fakeProfile, store: fakeStore().store },
     { runId: "r-hunter-effort", target: "/t/app", budgetUsd: 1, maxParallel: 1, signal: never },
   );
-  assert.deepEqual(hunterEfforts, ["light", "normal"]);
+  assert.deepEqual(hunterEfforts, ["high", "high"]);
   assert.ok(hunterMaxTokens.every((n) => n <= 16_000));
   assert.ok(model.requests.filter((req) => roleOf(req) === "chief").every((req) => req.intensity === "high"));
+});
+
+test("auto では chief が渡した effort を hunter が使い、固定の選択はそれを無視する", async () => {
+  const run = async (workerEffort: "auto" | "medium", assigned: "max" | undefined) => {
+    const { project } = fakeProject({ "src/a.ts": linesOf(40) });
+    let chiefTurn = 0;
+    const hunterEfforts: string[] = [];
+    const model = new ScriptedModel((req) => {
+      if (roleOf(req) === "chief") {
+        chiefTurn++;
+        if (chiefTurn === 1) {
+          return {
+            text: "",
+            calls: [{ name: "plan_submit", input: { units: [{ title: "A", files: ["src/a.ts"], lens: "all", riskWeight: 5, reason: "main" }], rationale: "r" } }],
+          };
+        }
+        if (chiefTurn === 2) return { text: "", calls: [{ name: "unit_dispatch", input: assigned ? { effort: assigned } : {} }] };
+        if (chiefTurn === 3) return { text: "", calls: [{ name: "agents_wait", input: {} }] };
+        return { text: "", calls: [{ name: "scan_finish", input: { summary: "done" } }] };
+      }
+      hunterEfforts.push(req.intensity);
+      if (hunterEfforts.length === 1) return { text: "", calls: [{ name: "read_file", input: { path: "src/a.ts" } }] };
+      return { text: "", calls: [{ name: "agent_finish", input: { report: "No candidates" } }] };
+    });
+    await runScan(
+      { project, model, judge: judgeWith("confirmed").judge, collectProfile: fakeProfile, store: fakeStore().store },
+      { runId: `r-effort-${workerEffort}`, target: "/t/app", budgetUsd: 1, maxParallel: 1, workerEffort, signal: never },
+    );
+    return hunterEfforts;
+  };
+  assert.deepEqual(await run("auto", "max"), ["max", "max"]);
+  assert.deepEqual(await run("medium", "max"), ["medium", "medium"]);
 });
 
 test("chief は deep モードでも intensity=high を使う", async () => {
@@ -883,7 +915,7 @@ test("chief は deep モードでも intensity=high を使う", async () => {
   assert.ok(chief.every((req) => req.intensity === "high"));
 });
 
-test("verifier は候補箇所読了前に intensity=light、読了後に intensity=normal へ切り替える", async () => {
+test("verifier は auto で effort を省略すると high を使い、重大度では上げない", async () => {
   const { project } = fakeProject({ "src/a.ts": linesOf(40) });
   let chiefTurn = 0;
   let hunterTurn = 0;
@@ -936,7 +968,7 @@ test("verifier は候補箇所読了前に intensity=light、読了後に intens
     { project, model, judge: judgeWith("confirmed").judge, collectProfile: fakeProfile, store: fakeStore().store },
     { runId: "r-verifier-effort", target: "/t/app", budgetUsd: 1, maxParallel: 1, signal: never },
   );
-  assert.deepEqual(verifierEfforts, ["deep", "deep"]);
+  assert.deepEqual(verifierEfforts, ["high", "high"]);
   assert.ok(verifierMaxTokens.every((n) => n <= 16_000));
 });
 

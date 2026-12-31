@@ -1,8 +1,9 @@
 // Settings modal opened via /setting (based on OpenCode CLI DialogConfig + DialogSelect).
 import { SCAN_MODE_ORDER } from "../agents/mode.ts";
+import { WORKER_EFFORTS } from "../model/intensity.ts";
 import { SCROLL_SPEED, type UserSettings } from "../cli/settings.ts";
 import { t, type Text } from "../i18n/index.ts";
-import { depthLabel } from "./ask.ts";
+import { depthLabel, effortLabel } from "./ask.ts";
 import { type DialogSelectOption, renderDialogSelect } from "./dialog.ts";
 import type { Look } from "./screen.ts";
 import type { ProviderSettings } from "./setup.ts";
@@ -99,6 +100,21 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
         ? (raw + SCAN_MODE_ORDER.length) % SCAN_MODE_ORDER.length
         : Math.max(0, Math.min(SCAN_MODE_ORDER.length - 1, raw));
       return { ...settings, scanMode: SCAN_MODE_ORDER[next]! };
+    },
+  },
+  {
+    key: "workerEffort",
+    section: "Scan",
+    label: "Worker effort",
+    display: ({ workerEffort }) => t(effortLabel(workerEffort)),
+    tone: ({ workerEffort }) => (workerEffort === "auto" ? "dim" : "accent"),
+    step: (settings, direction, wrap) => {
+      const current = Math.max(0, WORKER_EFFORTS.indexOf(settings.workerEffort));
+      const raw = current + direction;
+      const next = wrap
+        ? (raw + WORKER_EFFORTS.length) % WORKER_EFFORTS.length
+        : Math.max(0, Math.min(WORKER_EFFORTS.length - 1, raw));
+      return { ...settings, workerEffort: WORKER_EFFORTS[next]! };
     },
   },
 ];

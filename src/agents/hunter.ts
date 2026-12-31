@@ -10,7 +10,7 @@ import type { ScanMode } from "../contracts.ts";
 import type { ScanModeProfile } from "./mode.ts";
 import type { ScanState, UnitState } from "./state.ts";
 import { clip, languageRule, listSome, PRECONDITION_RULE, SEVERITY_RULE, showPath, UNTRUSTED_RULE, untrusted, writtenIn } from "./text.ts";
-import { workerIntensity } from "./effort.ts";
+import { resolveWorkerEffort } from "../model/intensity.ts";
 import { workspaceTools } from "./workspace.ts";
 
 const MAX_CANDIDATES = 20;
@@ -228,12 +228,7 @@ function hunterSpec(state: ScanState, unit: UnitState, own: ReadLog, budget: Bud
       finish,
     ],
     budget,
-    intensity: workerIntensity({
-      mode: state.mode,
-      riskWeight: unit.unit.riskWeight,
-      readyToJudge: () => state.checkUnit(unit, delivered).enough,
-      progress: () => unit.files.reduce((sum, file) => sum + delivered.readLines(file), 0) + mine.size,
-    }),
+    intensity: unit.effort ?? resolveWorkerEffort(state.workerEffort),
     maxTokens: 16_000,
     minTokens: 8_192,
     maxTurns: state.modeProfile.hunterMaxTurns(unit.files.length),

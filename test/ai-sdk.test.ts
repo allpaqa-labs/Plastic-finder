@@ -39,7 +39,7 @@ const req = (extra: Partial<ModelRequest> = {}): ModelRequest => ({
   ],
   tools: [{ name: "read_file", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }],
   maxTokens: 1024,
-  intensity: "normal",
+  intensity: "high",
   signal: new AbortController().signal,
   ...extra,
 });
@@ -139,14 +139,14 @@ test("Anthropic: Messages API で思考・ツール呼び出し・キャッシ�
 
 test("各プロバイダーは抽象的な intensity を、そのモデルが受け付ける値へ写す", async (t) => {
   const cases: Array<{ provider: ProviderKind; model: string; read: (body: any) => unknown; expect: Record<string, string> }> = [
-    { provider: "deepseek", model: "deepseek-flash", read: (body) => body.reasoning_effort, expect: { light: "high", normal: "high", high: "high", deep: "max" } },
-    { provider: "openai", model: "gpt-6.3-astra", read: (body) => body.reasoning?.effort, expect: { light: "medium", normal: "high", high: "high", deep: "max" } },
-    { provider: "anthropic", model: "claude-sonnet-5-6", read: (body) => body.output_config?.effort, expect: { light: "medium", normal: "high", high: "high", deep: "max" } },
-    { provider: "google", model: "gemini-4-neon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { light: "medium", normal: "high", high: "high", deep: "xhigh" } },
-    { provider: "google", model: "gemini-4-carbon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { light: "medium", normal: "medium", high: "high", deep: "high" } },
+    { provider: "deepseek", model: "deepseek-flash", read: (body) => body.reasoning_effort, expect: { medium: "high", high: "high", max: "max" } },
+    { provider: "openai", model: "gpt-6.3-astra", read: (body) => body.reasoning?.effort, expect: { medium: "medium", high: "high", max: "max" } },
+    { provider: "anthropic", model: "claude-sonnet-5-6", read: (body) => body.output_config?.effort, expect: { medium: "medium", high: "high", max: "max" } },
+    { provider: "google", model: "gemini-4-neon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { medium: "medium", high: "high", max: "xhigh" } },
+    { provider: "google", model: "gemini-4-carbon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { medium: "medium", high: "high", max: "high" } },
   ];
   for (const c of cases) {
-    for (const intensity of ["light", "normal", "high", "deep"] as const) {
+    for (const intensity of ["medium", "high", "max"] as const) {
       let seen: any;
       const client = await serve(t, c.provider, c.model, (_r, res, body) => {
         seen = body;
@@ -172,7 +172,7 @@ test("openai-compatible は intensity を送らない", async (t) => {
     seen = body;
     res.end(JSON.stringify({ id: "chat_1", object: "chat.completion", created: 1, model: "custom", choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
   });
-  await client.complete(req({ intensity: "deep", tools: [] }));
+  await client.complete(req({ intensity: "max", tools: [] }));
   assert.equal(seen.reasoning_effort, undefined);
   assert.equal(seen.reasoning, undefined);
 });

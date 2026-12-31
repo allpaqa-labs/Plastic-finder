@@ -89,7 +89,8 @@ Run `npm run plastic -- --help` for the full list of options and exit codes.
 | Option | Description |
 |---|---|
 | `--budget USD` | Hard cost limit in USD (default: `1`) |
-| `--mode LEVEL` | Scan depth: `quick`, `standard` (default), or `deep`. Also chooses reasoning effort |
+| `--mode LEVEL` | Scan depth: `quick`, `standard` (default), or `deep` |
+| `--effort LEVEL` | Worker reasoning: `auto` (default), `medium`, `high`, or `max`. Resume and verify reuse the run's choice unless this flag is set |
 | `--parallel N` | Max concurrent hunters and verifiers, separately (`1–16`, default: `6`) |
 | `--provider NAME` | `deepseek`, `openai`, `anthropic`, `google`, or `openai-compatible` (`openai-compatible` requires `--base-url` or `baseUrl` in `plastic.config.json`) |
 | `--base-url URL` | Custom API endpoint (`https` only; `http` allowed for localhost) |
@@ -140,40 +141,31 @@ Plastic Finder merges config the way OpenCode does: user config first, then proj
 | `stream` | Set `false` to disable streaming responses |
 | `roles` | Per-role model overrides for `chief`, `mapper`, `hunter`, and `verifier`. A role may set its own `baseUrl`, `env`, and `apiKey` |
 
-Reasoning effort is not a config key. A config file that still contains `effort` is rejected. The scan mode and each agent phase choose an abstract intensity (`light`, `normal`, `high`, or `deep`). The provider layer maps that intensity to the values the selected model actually accepts. Custom `openai-compatible` endpoints do not receive an effort parameter.
+Reasoning effort is not a `plastic.config.json` key. A config file that still contains `effort` is rejected. Choose worker effort with `--effort` or on the start screen. The start screen and `/setting` remember the last choice in `settings.json`. Scan modes do not set effort. The chief always uses each vendor's literal `high`.
 
-| Intensity | DeepSeek | OpenAI | Anthropic | Gemini Neon / Hydrogen | Gemini Carbon / 3.8 Flash |
+| Choice | Who decides |
+|---|---|
+| `auto` (default) | The chief sets `medium`, `high`, or `max` on each mapper, hunter, and verifier dispatch. If the chief omits it, the worker uses `high`. |
+| `medium`, `high`, or `max` | Every worker call uses that level for the whole task. |
+
+`resume` and `verify` reuse the scan's choice. Pass `--effort` to override that run. A later `verify` has no chief, so `auto` uses `high`.
+
+| Level | DeepSeek | OpenAI | Anthropic | Gemini Neon / Hydrogen | Gemini Carbon / 3.8 Flash |
 |---|---|---|---|---|---|
-| `light` | `high` | `medium` | `medium` | `medium` | `medium` |
-| `normal` | `high` | `high` | `high` | `high` | `medium` |
+| `medium` | `high` | `medium` | `medium` | `medium` | `medium` |
 | `high` | `high` | `high` | `high` | `high` | `high` |
-| `deep` | `max` | `max` | `max` | `xhigh` | `high` |
+| `max` | `max` | `max` | `max` | `xhigh` | `high` |
 
-No request sends `low`. DeepSeek has no distinct `medium`, so `light`, `normal`, and chief `high` all send `high`. On Gemini Carbon and 3.8 Flash, `light` and `normal` both send `medium`, and `deep` sends `high`.
+No request sends `low`. DeepSeek has no distinct `medium`, so worker `medium` and chief `high` both send `high`. `max` sends the model's top level: `max` where supported, otherwise `xhigh`, otherwise `high`. Unknown Gemini models use `high` as the top level.
 
-- DeepSeek documents `low` / `high` / `max`. `medium` is mapped to `high` by the API. DeepSeek recommends `high` for daily agent work and `max` for complex tasks. [Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/), [changelog](https://api-docs.deepseek.com/updates/).
-- OpenAI built-in models accept `low`, `high`, and `max` on the Responses API used by Plastic Finder. Chat Completions may reject `max`. [Reasoning](https://developers.openai.com/api/docs/guides/reasoning), [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
-- Anthropic effort is sent with adaptive thinking. Built-in Claude 5.x models support `low`, `high`, and `max`. [Effort](https://platform.claude.com/docs/en/build-with-claude/effort).
+- DeepSeek documents `low` / `high` / `max`. `medium` is mapped to `high` by the API. [Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/), [changelog](https://api-docs.deepseek.com/updates/).
+- OpenAI built-in models accept `medium`, `high`, and `max` on the Responses API used by Plastic Finder. [Reasoning](https://developers.openai.com/api/docs/guides/reasoning), [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
+- Anthropic effort is sent with adaptive thinking. [Effort](https://platform.claude.com/docs/en/build-with-claude/effort).
 - Gemini thinking levels differ by model. Neon and Hydrogen support `xhigh`. Carbon and 3.8 Flash stop at `high`. [Gemini thinking](https://ai.google.dev/gemini-api/docs/thinking).
 
-| Role and phase | Intensity |
-|---|---|
-| Chief, every mode and phase | `high` |
-| Worker navigation, before the required reading is delivered | mode navigate, then risk adjustment |
-| Worker judgment, after the required reading is delivered | mode judge, then risk adjustment |
-| Quick worker ceiling | `normal` |
-| Standard and deep worker ceiling | `deep` |
-| Verifier retry, or a critical/high claim | `deep` from the start of that attempt |
-| After 3 turns with no new coverage or candidates | one level up, once |
-| After a truncated response | `light` (`medium`, or DeepSeek `high`) |
+After a truncated response, the next call drops one level, but never below `medium` (DeepSeek still sends `high`). Custom `openai-compatible` endpoints do not receive an effort parameter.
 
-Quick workers navigate at `light` and judge at `normal`. Standard is the same, and may escalate to `deep`. Deep workers navigate at `normal` and judge at `deep`. A `riskWeight` below 4 lowers the level by one; 7 or higher raises it by one, within the mode ceiling.
-
-Effort is chosen before the call, so the next tool is unknown. A turn stays at the navigation level while required reading is still outstanding. After those reads are delivered, the next turn is treated as a judgment turn. A model that judges earlier does so at the navigation level.
-
-`report.json` records `effort` with calls, output tokens, and cost per intensity. Compare two runs with `node --disable-warning=ExperimentalWarning evals/effort.ts runs/<old>/report.json runs/<new>/report.json`. Score seeded bugs with `npm run eval:score`.
-
-`high` always sends the vendor's literal `high`. On Gemini Carbon and 3.8 Flash that differs from hunter/verifier `normal`, which sends `medium`.
+`report.json` records the chosen `workerEffort` and `effort` with calls, output tokens, and cost per level. Compare two runs with `node --disable-warning=ExperimentalWarning evals/effort.ts runs/<old>/report.json runs/<new>/report.json`. Score seeded bugs with `npm run eval:score`.
 
 Example custom endpoint:
 

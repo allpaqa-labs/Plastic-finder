@@ -309,7 +309,7 @@ test("--base-url は https かループバックだけ", async () => {
 test("Ctrl-C は1回目で部分的な報告を書き、2回目ですぐ終える", async () => {
   const s = setup({
     runScan: async (deps, o) => {
-      await deps.model.complete({ messages: [], tools: [], maxTokens: 1, intensity: "light", signal: o.signal });
+      await deps.model.complete({ messages: [], tools: [], maxTokens: 1, intensity: "medium", signal: o.signal });
       s.state.interrupt();
       assert.ok(o.signal.aborted);
       s.state.interrupt();
@@ -1294,4 +1294,21 @@ test("scan の --mode と設定既定(standard および保存済み値)が正�
   assert.equal(await s.cli("scan", s.target, "--yes", "--mode", "focus"), 2);
   assert.equal(await s.cli("scan", s.target, "--yes", "--mode", "full"), 2);
   assert.equal(await s.cli("scan", s.target, "--yes", "--scan-mode", "deep"), 2);
+});
+
+test("scan の --effort と設定既定(auto および保存済み値)が正しく反映される", async () => {
+  const seen: Array<string | undefined> = [];
+  const s = setup({
+    runScan: async (_, o) => {
+      seen.push(o.workerEffort);
+      return reportFor(o, { workerEffort: o.workerEffort });
+    },
+  });
+  assert.equal(await s.cli("scan", s.target, "--yes"), 0);
+  writeFileSync(join(s.home, "settings.json"), '{"workerEffort":"max"}\n');
+  assert.equal(await s.cli("scan", s.target, "--yes"), 0);
+  assert.equal(await s.cli("scan", s.target, "--yes", "--effort", "medium"), 0);
+  assert.deepEqual(seen, ["auto", "max", "medium"]);
+  assert.equal(await s.cli("scan", s.target, "--yes", "--effort", "low"), 2);
+  assert.match(s.state.err, /--effort must be auto, medium, high, or max/);
 });

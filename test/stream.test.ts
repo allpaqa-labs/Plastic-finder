@@ -10,7 +10,7 @@ const request = (signal = new AbortController().signal): ModelRequest => ({
   messages: [{ role: "user", content: "hi" }],
   tools: [],
   maxTokens: 100,
-  intensity: "normal",
+  intensity: "high",
   signal,
 });
 

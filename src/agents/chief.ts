@@ -19,6 +19,9 @@ import { clip, languageRule, page, showPath, UNTRUSTED_RULE, untrusted } from ".
 import { cap } from "../report/text.ts";
 import { verifierSpec } from "./verifier.ts";
 import { workspaceTools } from "./workspace.ts";
+import { CHIEF_INTENSITY, resolveWorkerEffort, type Intensity } from "../model/intensity.ts";
+
+const effortField = z.enum(["medium", "high", "max"]).optional().describe("auto のとき、この作業の推論の強さ。省略すると high");
 
 const system = () => `あなたは chief。対象プロジェクトのバグ調査を指揮する。自分ではバグを探さず、対象のコードも実行しない。目標は、予算内で全体を漏れなく調べ、本物のバグを確定させること。
 
@@ -28,6 +31,7 @@ const system = () => `あなたは chief。対象プロジェクトのバグ調�
 3. plan_submit で計画を出す。全ファイルが、作業単位か除外のどちらかに入っていなければ差し戻される。
 4. unit_dispatch で hunter を派遣する。unitIds を省略すると、残り全部を派遣する。
 5. agents_wait で報告を受け取る。候補が出ていれば、hunter が動いている間でも、すぐに verifier_dispatch で重大度順(critical → high → medium → low)に検証する(引数を省略すると自動で重大度順に派遣する)。verifier の枠は hunter と別なので、互いに待たせない。待っている間に、ほかの担当者は並行して進む。
+作業者の推論の強さは調査の条件に書いてある。auto のときだけ、派遣の effort で medium / high / max を選ぶ。範囲が狭く読み方がはっきりしている作業は medium、通常の調査と検証は high、信頼境界・認証・複雑な状態・重大な候補・やり直しは max。省略すると high。固定のときは effort を渡さなくてよい。作業者はその作業のあいだ、決めた強さを保つ。
 6. 報告のたびに coverage_status を確かめる。incomplete の単位は unit_dispatch でやり直すか、plan_revise で別の単位に分け直す。一度調査を始めたファイルは除外できない。バグが見つかったら、同じ書き方の箇所や周辺を plan_revise で追加する。
 7. 残りがなくなったら scan_finish。予算があるのに未調査の単位や未検証の候補が残っていると差し戻される。
 
@@ -81,7 +85,7 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
     subject: "",
     system: system(),
     task: [
-      `# 調査の条件\n対象: ${project.files.length}ファイル、${lines}行。予算: $${budget.limitUsd.toFixed(2)}。深度: ${state.mode}。\n作業単位の数の目安: ${state.suggestedUnits}個前後(上限${state.maxUnits}個)。単位を細かくするほど、同じ予算で読める量は減る。${state.budgetWarning ? `\n注意: ${state.budgetWarning}単位は大きめにまとめ、重要な領域の riskWeight を上げること。` : ""}`,
+      `# 調査の条件\n対象: ${project.files.length}ファイル、${lines}行。予算: $${budget.limitUsd.toFixed(2)}。深度: ${state.mode}。作業者の推論: ${state.workerEffort}。\n作業単位の数の目安: ${state.suggestedUnits}個前後(上限${state.maxUnits}個)。単位を細かくするほど、同じ予算で読める量は減る。${state.budgetWarning ? `\n注意: ${state.budgetWarning}単位は大きめにまとめ、重要な領域の riskWeight を上げること。` : ""}`,
       ...modeLines,
       `# 環境\n${setupNotes(project.setup)}`,
       ...resumeLines,
@@ -119,6 +123,7 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
         input: z.strictObject({
           area: z.string().trim().min(1).max(500).describe("調べるフォルダやファイル"),
           question: z.string().trim().min(1).max(1_000),
+          effort: effortField,
         }),
         execute: mapperDispatcher(state, coordinator),
       }),
@@ -164,18 +169,21 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
         description: "作業単位に hunter を派遣する。すぐに戻り、報告は agents_wait で受け取る。hunter の並列数を超えた分は順番を待つ。",
         input: z.strictObject({
           unitIds: z.array(z.string()).optional().describe("省略すると、派遣できる単位すべてを重みの大きい順に派遣する"),
+          effort: effortField,
         }),
-        execute: ({ unitIds }) => {
+        execute: ({ unitIds, effort }) => {
           if (!state.plan) throw new ToolFailure("計画がまだありません。先に plan_submit を呼んでください。");
           const units = unitIds
             ? [...new Set(unitIds)].map((id) => state.unit(id))
             : [...state.units.values()].sort((a, b) => b.unit.riskWeight - a.unit.riskWeight);
+          const level = resolveWorkerEffort(state.workerEffort, effort);
           return dispatchAll(
             units,
             (u) => u.unit.id,
             (u) => state.dispatchable(u),
             (u) => `状態は${u.status}、試行${u.attempts}回(上限${state.maxAttempts}回)。未完了なら予算が足りない`,
             (u) => {
+              u.effort = level;
               return dispatchHunter(state, coordinator(), u);
             },
             unitIds !== undefined ? "all" : "none",
@@ -187,8 +195,10 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
         description: "バグの候補に verifier を派遣し、再現か否定を試みさせる。報告は agents_wait で受け取る。予算の都合で一度に始められない分は、報告を受け取った後にもう一度呼ぶ。",
         input: z.strictObject({
           candidateIds: z.array(z.string()).optional().describe("省略すると、検証できる候補すべてを重大な順に派遣する"),
+          effort: effortField,
         }),
-        execute: ({ candidateIds }) => {
+        execute: ({ candidateIds, effort }) => {
+          const level = resolveWorkerEffort(state.workerEffort, effort);
           const candidates = (candidateIds
             ? [...new Set(candidateIds)].map((id) => state.candidate(id))
             : [...state.candidates.values()]
@@ -210,6 +220,7 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
               (c) => state.whyNotVerifiable(c),
               (c) => {
                 // Defer carving the budget until execution actually starts in startVerify so running verifiers can borrow while this candidate waits in the queue.
+                c.effort = level;
                 state.queueVerify(c);
                 let allowance: Budget | undefined;
                 const start = () => {
@@ -267,7 +278,7 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
     ],
     budget: state.reserve,
     // Chief stays at the vendor's literal high in every mode and phase.
-    intensity: () => state.modeProfile.chiefIntensity,
+    intensity: CHIEF_INTENSITY,
     maxTokens: 16_000,
     maxTurns: 200,
     wrapUp:
@@ -277,7 +288,7 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
   function mapperDispatcher(s: ScanState, c: () => Coordinator) {
     let count = 0;
     const limit = s.modeProfile.maxMappers;
-    return (input: { area: string; question: string }) => {
+    return (input: { area: string; question: string; effort?: Intensity }) => {
       if (count >= limit) throw new ToolFailure(`mapperは${limit}人までです。`);
       const allowance = s.startMapper();
       const id = c().spawn(`mapper ${clip(input.area, 100)}`, mapperSpec(s, input, allowance), () => {

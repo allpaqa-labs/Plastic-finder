@@ -414,7 +414,7 @@ function bar(s: State, commands: boolean): Pairs {
     const back: Pairs = previousStep(s.choosing) ? [["shift+tab", "back"]] : [];
     if (s.choosing.step === "consent") return [["↑↓", "select"], ["enter", "choose"], ...back, ["esc", "cancel"]];
     if (s.choosing.custom !== undefined) return [["enter", "start"], ["esc", "presets"]];
-    if (s.choosing.step === "model" || s.choosing.step === "depth") return [["↑↓", "select"], ["enter", "next"], ...back, ["esc", "cancel"]];
+    if (s.choosing.step === "model" || s.choosing.step === "depth" || s.choosing.step === "effort") return [["↑↓", "select"], ["enter", "next"], ...back, ["esc", "cancel"]];
     return [["↑↓", "select"], ["$", "custom"], ["enter", "start"], ...back, ["esc", "cancel"]];
   }
   if (s.starting) {

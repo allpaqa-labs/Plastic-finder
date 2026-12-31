@@ -1,6 +1,7 @@
 // Pre-flight wizard prompting for model, scan depth, budget limit, and code-upload consent before starting a scan or verification.
 import { DEFAULT_SCAN_MODE, normalizeScanMode, SCAN_MODES } from "../agents/mode.ts";
 import type { ScanMode } from "../contracts.ts";
+import { DEFAULT_WORKER_EFFORT, normalizeWorkerEffort, type WorkerEffort } from "../model/intensity.ts";
 import { many, t, type Text } from "../i18n/index.ts";
 import { editBudget } from "./input.ts";
 import type { Consent } from "./results.ts";
@@ -21,7 +22,7 @@ export interface ModelMenu {
   current: number;
 }
 
-export type AskStep = "model" | "depth" | "budget" | "consent";
+export type AskStep = "model" | "depth" | "effort" | "budget" | "consent";
 
 export const DEPTH_OPTIONS: ReadonlyArray<{ mode: ScanMode; label: Text; detail: Text }> = [
   { mode: "quick", label: "Quick", detail: "High-risk areas and trust boundaries only" },
@@ -32,13 +33,23 @@ export const DEPTH_OPTIONS: ReadonlyArray<{ mode: ScanMode; label: Text; detail:
 export const depthLabel = (mode: ScanMode): Text =>
   mode === "quick" ? "Quick" : mode === "deep" ? "Deep" : "Standard";
 
+export const EFFORT_OPTIONS: ReadonlyArray<{ effort: WorkerEffort; label: Text; detail: Text }> = [
+  { effort: "auto", label: "Auto", detail: "The chief chooses medium, high, or max for each task" },
+  { effort: "medium", label: "Medium", detail: "Every worker uses medium" },
+  { effort: "high", label: "High", detail: "Every worker uses high" },
+  { effort: "max", label: "Max", detail: "Every worker uses the model's top level" },
+];
+
+export const effortLabel = (effort: WorkerEffort): Text =>
+  effort === "medium" ? "Medium" : effort === "high" ? "High" : effort === "max" ? "Max" : "Auto";
+
 /** Action being configured. `where` is the display path; `targeted` limits verify to specific candidate IDs. */
 export type Plan =
   | { kind: "verify"; ids: string[]; targeted?: boolean }
   | { kind: "scan"; target: string; where: string }
   | { kind: "resume"; runId: string; target: string; where: string; undone: number };
 
-/** Step flow: model (optional) -> depth (scan only) -> budget -> consent (optional). `from` scrolls consent text; `custom` holds free-form budget input. */
+/** Step flow: model (optional) -> depth (scan only) -> effort (scan only) -> budget -> consent (optional). `from` scrolls consent text; `custom` holds free-form budget input. */
 export interface Ask {
   plan: Plan;
   step: AskStep;
@@ -47,6 +58,7 @@ export interface Ask {
   steps: readonly AskStep[];
   models?: ModelMenu | undefined;
   mode?: ScanMode | undefined;
+  effort?: WorkerEffort | undefined;
   consent?: Consent | undefined;
   from: number;
   custom?: string | undefined;
@@ -61,6 +73,7 @@ const clamp = (n: number, size: number) => Math.max(0, Math.min(size - 1, n));
 const STEP_LABELS: Readonly<Record<AskStep, string>> = {
   model: "Model",
   depth: "Depth",
+  effort: "Effort",
   budget: "Budget",
   consent: "Consent",
 };
@@ -70,6 +83,7 @@ export const askModel = (
   models: ModelMenu,
   steps: readonly AskStep[] = ["model", "budget"],
   mode?: ScanMode | undefined,
+  effort?: WorkerEffort | undefined,
 ): Ask => ({
   plan,
   step: "model",
@@ -78,6 +92,7 @@ export const askModel = (
   steps,
   models,
   ...(mode && { mode }),
+  ...(effort && { effort }),
   from: 0,
 });
 
@@ -86,6 +101,7 @@ export const askDepth = (
   currentMode: ScanMode = DEFAULT_SCAN_MODE,
   steps: readonly AskStep[] = ["depth", "budget"],
   models?: ModelMenu,
+  effort?: WorkerEffort,
 ): Ask => {
   const mode = normalizeScanMode(currentMode, DEFAULT_SCAN_MODE);
   const index = Math.max(0, DEPTH_OPTIONS.findIndex((o) => o.mode === mode));
@@ -96,7 +112,29 @@ export const askDepth = (
     budgetUsd: 0,
     steps,
     mode,
+    ...(effort && { effort }),
     ...(models && { models }),
+    from: 0,
+  };
+};
+
+export const askEffort = (
+  plan: Plan,
+  current: WorkerEffort = DEFAULT_WORKER_EFFORT,
+  steps: readonly AskStep[] = ["effort", "budget"],
+  options?: { mode?: ScanMode | undefined; models?: ModelMenu | undefined },
+): Ask => {
+  const effort = normalizeWorkerEffort(current, DEFAULT_WORKER_EFFORT);
+  const index = Math.max(0, EFFORT_OPTIONS.findIndex((o) => o.effort === effort));
+  return {
+    plan,
+    step: "effort",
+    row: index,
+    budgetUsd: 0,
+    steps,
+    effort,
+    ...(options?.mode && { mode: options.mode }),
+    ...(options?.models && { models: options.models }),
     from: 0,
   };
 };
@@ -104,7 +142,7 @@ export const askDepth = (
 export const askBudget = (
   plan: Plan,
   steps: readonly AskStep[] = ["budget"],
-  options?: { mode?: ScanMode | undefined; models?: ModelMenu | undefined },
+  options?: { mode?: ScanMode | undefined; effort?: WorkerEffort | undefined; models?: ModelMenu | undefined },
 ): Ask => {
   const mode = options?.mode;
   const row = plan.kind === "scan" && mode ? clamp(SCAN_MODES[mode].defaultBudgetIndex, BUDGETS.scan.length) : 0;
@@ -115,6 +153,7 @@ export const askBudget = (
     budgetUsd: 0,
     steps,
     ...(mode && { mode }),
+    ...(options?.effort && { effort: options.effort }),
     ...(options?.models && { models: options.models }),
     from: 0,
   };
@@ -126,7 +165,7 @@ export const askConsent = (
   budgetUsd: number,
   consent: Consent,
   steps: readonly AskStep[] = ["budget", "consent"],
-  options?: { mode?: ScanMode | undefined; models?: ModelMenu | undefined },
+  options?: { mode?: ScanMode | undefined; effort?: WorkerEffort | undefined; models?: ModelMenu | undefined },
 ): Ask => ({
   plan,
   step: "consent",
@@ -135,6 +174,7 @@ export const askConsent = (
   steps: steps.includes("consent") ? steps : [...steps, "consent"],
   consent,
   ...(options?.mode && { mode: options.mode }),
+  ...(options?.effort && { effort: options.effort }),
   ...(options?.models && { models: options.models }),
   from: 0,
 });
@@ -145,8 +185,8 @@ export function previousStep(ask: Ask): AskStep | undefined {
   return index > 0 ? ask.steps[index - 1] : undefined;
 }
 
-/** Handles one key: returns { model }, { mode }, budget amount, "agree", "back", "cancel", or the updated Ask state. */
-export function answer(ask: Ask, key: string): Ask | { model: string } | { mode: ScanMode } | number | "agree" | "back" | "cancel" {
+/** Handles one key: returns { model }, { mode }, { effort }, budget amount, "agree", "back", "cancel", or the updated Ask state. */
+export function answer(ask: Ask, key: string): Ask | { model: string } | { mode: ScanMode } | { effort: WorkerEffort } | number | "agree" | "back" | "cancel" {
   const budgets = BUDGETS[ask.plan.kind];
   const customRow = budgets.length;
   const last =
@@ -156,7 +196,9 @@ export function answer(ask: Ask, key: string): Ask | { model: string } | { mode:
         ? ask.models!.options.length
         : ask.step === "depth"
           ? DEPTH_OPTIONS.length
-          : budgets.length + 1;
+          : ask.step === "effort"
+            ? EFFORT_OPTIONS.length
+            : budgets.length + 1;
   if (ask.custom !== undefined) {
     const edited = editBudget(ask.custom, key);
     if (edited.kind === "cancel") return { ...ask, custom: undefined, error: undefined };
@@ -184,6 +226,12 @@ export function answer(ask: Ask, key: string): Ask | { model: string } | { mode:
     if (pick === last) return "cancel";
     const chosen = DEPTH_OPTIONS[pick];
     return chosen ? { mode: chosen.mode } : ask;
+  }
+  if (ask.step === "effort") {
+    const pick = key === KEY.enter ? ask.row : /^[1-9]$/.test(key) ? Number(key) - 1 : -1;
+    if (pick === last) return "cancel";
+    const chosen = EFFORT_OPTIONS[pick];
+    return chosen ? { effort: chosen.effort } : ask;
   }
   if (key === "$") return { ...ask, row: customRow, custom: "", error: undefined };
   const pick = key === KEY.enter ? ask.row : /^[1-9]$/.test(key) ? Number(key) - 1 : -1;
@@ -220,7 +268,7 @@ function panelCard(look: Look, body: readonly string[], w: number): string[] {
 /** Renders the active wizard step within height `h`, enabling page-scrolling when consent details overflow. */
 export function askPrompt(look: Look, ask: Ask, w: number, h: number): { lines: string[]; cursor?: [number, number] } {
   const { strong, dim, warn } = look;
-  const { plan, step, row, models, mode, consent, custom, error } = ask;
+  const { plan, step, row, models, mode, effort, consent, custom, error } = ask;
   const inset = 2;
   const inner = Math.max(10, w - inset * 2);
   const rows = (texts: string[]) => texts.map((text, i) => look.row(text, i === row, inner));
@@ -228,7 +276,7 @@ export function askPrompt(look: Look, ask: Ask, w: number, h: number): { lines: 
   const header = (title: string) => spread(strong(flat(title)), dim("esc"), inner);
   const whereLine = (withMode = false) => {
     if (plan.kind !== "scan" && plan.kind !== "resume") return [];
-    const suffix = withMode && plan.kind === "scan" && mode ? ` · ${t(depthLabel(mode))}` : "";
+    const suffix = withMode && plan.kind === "scan" && mode ? ` · ${t(depthLabel(mode))}${effort ? ` · ${t(effortLabel(effort))}` : ""}` : "";
     return [dim(`${tail(plan.where, Math.max(8, inner - width(suffix)))}${suffix}`)];
   };
 
@@ -265,6 +313,27 @@ export function askPrompt(look: Look, ask: Ask, w: number, h: number): { lines: 
         ...tabs,
         header(t("How deeply should plastic scan?")),
         ...whereLine(),
+        "",
+        ...rows(items),
+        "",
+        ...wrap(t("You can change the default anytime in /setting."), inner).map(dim),
+      ], w),
+    };
+  }
+  if (step === "effort") {
+    const items = [
+      ...EFFORT_OPTIONS.map((o, i) => {
+        const label = `${dim(String(i + 1))}  ${pad(t(o.label), 10)}`;
+        const detail = dim(t(o.detail));
+        return width(label) + 2 + width(detail) <= inner - 4 ? `${label}  ${detail}` : `${dim(String(i + 1))}  ${t(o.label)}`;
+      }),
+      `${dim(String(EFFORT_OPTIONS.length + 1))}  ${t("Cancel")}`,
+    ];
+    return {
+      lines: panelCard(look, [
+        ...tabs,
+        header(t("How hard should workers think?")),
+        ...whereLine(true),
         "",
         ...rows(items),
         "",

@@ -7,6 +7,7 @@ import type { ProjectSandbox, ScanEvent, ScanJob, ScanMode, ScanOrigin, ScanRepo
 import { Gate } from "../engine/gate.ts";
 import { rt, t, writingIn } from "../i18n/index.ts";
 import { oneLine } from "../report/text.ts";
+import { parseWorkerEffort } from "../model/intensity.ts";
 import type { LiveScan } from "../scan.ts";
 import type { Opening } from "../ui/index.ts";
 import { consent, describeConnection } from "./connection.ts";
@@ -250,7 +251,9 @@ function start(
           },
           {
             runId, target, budgetUsd, maxParallel, signal, onEvent: emit, gate,
-            ...(resuming ? { resumeFrom: resuming.prior } : { mode: mode ?? host.scanMode }),
+            ...(resuming
+              ? { resumeFrom: resuming.prior, ...(parseWorkerEffort(options.effort) && { workerEffort: parseWorkerEffort(options.effort) }) }
+              : { mode: mode ?? host.scanMode, workerEffort: host.workerEffort }),
             pausable: !output, // Plain mode has no interactive prompt to answer budget pauses.
             onProgress: (text) => output?.progress(oneLine(text)),
             onReady: (scan) => (live = scan),

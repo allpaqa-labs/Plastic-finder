@@ -313,8 +313,10 @@ export interface ScanReport {
   language?: Lang;
   /** Scan depth (quick / standard / deep). */
   mode?: ScanMode;
+  /** Worker effort chosen for this scan. Absent in older records. */
+  workerEffort?: "auto" | "medium" | "high" | "max";
   /** Per-intensity model usage, for comparing effort policies. Absent in older records. */
-  effort?: Partial<Record<"light" | "normal" | "high" | "deep", { calls: number; outputTokens: number; costUsd: number }>>;
+  effort?: Partial<Record<"medium" | "high" | "max", { calls: number; outputTokens: number; costUsd: number }>>;
 }
 
 // ───── Post-scan verification (src/verify-run.ts) ─────

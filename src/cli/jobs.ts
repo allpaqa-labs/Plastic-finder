@@ -2,7 +2,9 @@
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parseScanMode } from "../agents/mode.ts";
+import { parseWorkerEffort } from "../model/intensity.ts";
 import type { Finding, RunStore, ScanEvent, ScanJob, ScanMode, ScanReport, TriageStatus, VerifyEvent, VerifyJob } from "../contracts.ts";
+import type { WorkerEffort } from "../model/intensity.ts";
 import { displayLang, type Lang, t, writingIn } from "../i18n/index.ts";
 import { renderMarkdown } from "../report/index.ts";
 import { oneLine } from "../report/text.ts";
@@ -46,6 +48,7 @@ export interface JobHost {
   connection: ReturnType<typeof connect>;
   allowInternet: boolean;
   scanMode: ScanMode;
+  workerEffort: WorkerEffort;
   /** Report language captured at job start; unaffected by later settings changes. */
   reportLanguage: Lang;
   /** Signals whether report.md was saved, supplying fallback details when saving failed. */
@@ -89,10 +92,12 @@ export class Jobs {
       const base = loadSettings(this.#context.home);
       const { options } = this.#context;
       const modeOpt = parseScanMode(options.mode);
+      const effortOpt = parseWorkerEffort(options.effort);
       this.#settings = cleanSettings({
         ...base,
         allowInternet: options["allow-internet"] === true ? true : base.allowInternet,
         ...(modeOpt ? { scanMode: modeOpt } : {}),
+        ...(effortOpt ? { workerEffort: effortOpt } : {}),
       });
     }
     return this.#settings;
@@ -324,7 +329,7 @@ export class Jobs {
         else this.#unsaved.delete(report.runId);
       };
       const cur = this.settings();
-      job = begin({ context: this.#context, store: redacted(store, redact), connection, allowInternet: cur.allowInternet, scanMode: cur.scanMode, reportLanguage: displayLang(), saved }, emit);
+      job = begin({ context: this.#context, store: redacted(store, redact), connection, allowInternet: cur.allowInternet, scanMode: cur.scanMode, workerEffort: cur.workerEffort, reportLanguage: displayLang(), saved }, emit);
       const finish = async () => {
         try {
           const report = await job.done;
