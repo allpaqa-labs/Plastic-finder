@@ -131,7 +131,7 @@
 | `plastic rm <run-id>` | 過去の調査の記録と保存フォルダを削除する | あり |
 
 - `--plain`: 対話をせず文字だけで出す。端末でないときは自動でこちらになる。
-- 今ある `--budget`、`--parallel`、`--out`、`--yes`、`--mode` / `--scan-mode` (`quick` | `standard` | `deep`)、`report --format`、終了コードは変えない。`verify` では `--id` / `--severity` による対象絞り込みも使える。`plastic scan` で `--mode` を指定しない場合は設定の既定値を使う。
+- 今ある `--budget`、`--parallel`、`--out`、`--yes`、`--mode` (`quick` | `standard` | `deep`)、`report --format`、終了コードは変えない。`verify` では `--id` / `--severity` による対象絞り込みも使える。`plastic scan` で `--mode` を指定しない場合は設定の既定値を使う。
 
 入力欄のコマンド: `/stop`(調査中だけ) `/filter` `/group` `/triage` `/copy [all|repro|path|md]` `/verify [this|<id>]` `/mouse` `/setting` `/runs` `/new` `/quit`。
 

@@ -50,9 +50,9 @@ export interface CliDeps {
   exit: (code: number) => void;
 }
 
-const SCAN_OPTS = ["budget", "parallel", "out", "yes", "plain", "provider", "base-url", "model", "prices", "allow-internet", "mode", "scan-mode"];
+const SCAN_OPTS = ["budget", "parallel", "out", "yes", "plain", "provider", "base-url", "model", "prices", "allow-internet", "mode"];
 const VERIFY_OPTS = ["budget", "parallel", "yes", "plain", "provider", "base-url", "model", "prices", "id", "severity", "allow-internet"];
-const START_OPTS = ["parallel", "out", "yes", "provider", "base-url", "model", "prices", "allow-internet", "mode", "scan-mode"];
+const START_OPTS = ["parallel", "out", "yes", "provider", "base-url", "model", "prices", "allow-internet", "mode"];
 const ALLOWED_OPTIONS: Record<string, readonly string[]> = {
   "": START_OPTS,
   scan: SCAN_OPTS,
@@ -99,7 +99,6 @@ export async function run(argv: readonly string[], deps: CliDeps): Promise<numbe
           severity: { type: "string" },
           "allow-internet": { type: "boolean" },
           mode: { type: "string" },
-          "scan-mode": { type: "string" },
           help: { type: "boolean", short: "h" },
         },
       });
@@ -112,12 +111,8 @@ export async function run(argv: readonly string[], deps: CliDeps): Promise<numbe
       return 0;
     }
     const parsedMode = values.mode !== undefined ? parseScanMode(values.mode) : undefined;
-    const parsedScanMode = values["scan-mode"] !== undefined ? parseScanMode(values["scan-mode"]) : undefined;
-    if ((values.mode !== undefined && !parsedMode) || (values["scan-mode"] !== undefined && !parsedScanMode)) {
+    if (values.mode !== undefined && !parsedMode) {
       throw new UsageError(t("--mode must be quick, standard, or deep."));
-    }
-    if (parsedMode && parsedScanMode && parsedMode !== parsedScanMode) {
-      throw new UsageError(t("--mode and --scan-mode cannot be set to different values."));
     }
     const [command, argument, ...extra] = positionals;
     const dbPath = join(home, "plastic.db");

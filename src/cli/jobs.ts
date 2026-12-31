@@ -88,7 +88,7 @@ export class Jobs {
     if (!this.#settings) {
       const base = loadSettings(this.#context.home);
       const { options } = this.#context;
-      const modeOpt = parseScanMode(options["scan-mode"] ?? options.mode);
+      const modeOpt = parseScanMode(options.mode);
       this.#settings = cleanSettings({
         ...base,
         allowInternet: options["allow-internet"] === true ? true : base.allowInternet,

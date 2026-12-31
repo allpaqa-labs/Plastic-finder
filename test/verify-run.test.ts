@@ -27,9 +27,6 @@ const waiting = (id: string, severity?: Candidate["severity"], file?: string): F
   verdict: { status: "open", reason: "Not verified.", runs: [] },
 });
 const settled = (id: string, status: Finding["verdict"]["status"]): Finding => ({ candidate: candidate(id), evidence: null, verdict: verdict(status), settled: true });
-/** Legacy record without a `settled` field. */
-const old = ({ settled: _, ...f }: Finding): Finding => f;
-
 function reportOf(findings: Finding[], extra: Partial<ScanReport> = {}): ScanReport {
   const unit = { id: "u1", title: "t", files: Object.keys(FILES), lens: "l", riskWeight: 1, reason: "r" };
   return {
@@ -55,6 +52,7 @@ interface Options {
   maxParallel?: number;
   store?: ReturnType<typeof fakeStore>;
   files?: Record<string, string>;
+  hashes?: false;
   model?: (script: (r: ModelRequest) => ScriptedReply | Promise<ScriptedReply>) => ScriptedModel;
   openProject?: OpenProject;
   onEvent?: (e: VerifyEvent, stop: () => void) => void;
@@ -62,9 +60,12 @@ interface Options {
 function start(report: ScanReport | undefined, options: Options = {}) {
   const store = options.store ?? fakeStore();
   if (report) store.saved.report = structuredClone(report);
+  const fake = fakeProject(options.files ?? FILES);
+  if (options.hashes !== false && !store.state.has("files")) {
+    store.state.set("files", Object.fromEntries(fake.project.files.map((f) => [f.path, f.hash!])));
+  }
   const script = (r: ModelRequest) => (options.script ?? confirm)(r, /# 確かめる候補 (\S+)/.exec(taskOf(r))![1]!);
   const model = options.model?.(script) ?? new ScriptedModel(script);
-  const fake = fakeProject(options.files ?? FILES);
   const closed = { count: 0 };
   fake.project.close = async () => void closed.count++;
   const events: VerifyEvent[] = [];
@@ -94,9 +95,7 @@ test("結論のない候補だけを、重大な順、元の順に選ぶ", () =>
   const findings = [waiting("c1", "low"), settled("c2", "open"), waiting("c3"), settled("c4", "ruled_out"), waiting("c5", "critical"), waiting("c6")];
   const ids = (f: Finding[], saved?: Finding[] | null) => unverified(reportOf(f), saved).map((x) => x.candidate.id);
   assert.deepEqual(ids(findings), ["c5", "c3", "c6", "c1"]);
-  // In legacy records, only an `open` entry persisted in state counts as already investigated.
-  assert.deepEqual(ids(findings.map(old), [old(settled("c2", "open")), old(settled("c4", "ruled_out"))]), ["c5", "c3", "c6", "c1"]);
-  assert.deepEqual(ids(findings.map(old), null), ["c5", "c2", "c3", "c6", "c1"]);
+  assert.deepEqual(ids(findings, [settled("c2", "open"), settled("c4", "ruled_out")]), ["c5", "c3", "c6", "c1"]);
   assert.deepEqual(ids([]), []);
 });
 
@@ -245,7 +244,7 @@ test("対象を開けなければ失敗し、何も変えない。開く途中�
   const failed = start(report, { openProject: () => Promise.reject(new Error("起動失敗")) });
   await assert.rejects(failed.job.done, /起動失敗/);
   assert.deepEqual(failed.store.saved.report, report);
-  assert.equal(failed.store.state.size, 0);
+  assert.deepEqual([...failed.store.state.keys()], ["files"]);
 
   const stopped = start(report, {
     openProject: (_, { signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
@@ -299,7 +298,6 @@ test("全候補の結論が出ても、総括か作業単位が済んでいな�
   const cases: Array<[Partial<ScanReport>, boolean]> = [
     [{}, true],
     [{ summarized: false }, false],
-    [{ summarized: undefined as never }, false],
     [{ units: [] }, false],
     [{ units: [{ ...reportOf([]).units[0]!, status: "incomplete" }] }, false],
   ];
@@ -310,32 +308,31 @@ test("全候補の結論が出ても、総括か作業単位が済んでいな�
   }
 });
 
-test("古い記録の「調べたうえで open」には印を付け、検証し直さない", async () => {
+test("settled のない open は、保存状態の ID だけでは結論済みにしない", async () => {
   const store = fakeStore();
-  const undecided = old(settled("c1", "open"));
-  store.state.set("findings", [undecided]);
-  const { report, events } = await run(reportOf([undecided, waiting("c2")], { summarized: undefined as never }), { store });
+  const open = { ...settled("c1", "open"), settled: undefined };
+  store.state.set("findings", [open]);
+  const { report, events } = await run(reportOf([open, waiting("c2")]), { store });
   assert.deepEqual(startedIds(events), ["c2"]);
-  assert.deepEqual(statuses(report), ["c1:open", "c2:confirmed"]);
+  assert.equal(report.findings[0]!.settled, undefined);
 });
 
-test("変わったファイルを、ハッシュか、なければ行数で数える", async () => {
+test("変わったファイルをハッシュで数える", async () => {
   const { files } = fakeProject(FILES).project;
   const hashes = Object.fromEntries(files.map((f) => [f.path, f.hash!]));
-  const lines = files.map((f) => ({ path: f.path, lines: f.lines, readLines: 0 }));
-  assert.equal(countChanges(files, hashes, []), 0);
-  assert.equal(countChanges(files, undefined, lines), 0);
+  assert.equal(countChanges(files, hashes), 0);
   // Rewrite a.ts with the same line count, delete b.ts, and add c.ts and d.ts.
   const now = fakeProject({ "src/a.ts": linesOf(50, "let y = 2;"), "src/c.ts": "", "src/d.ts": "" }).project.files;
-  assert.equal(countChanges(now, hashes, lines), 4);
-  assert.equal(countChanges(now, undefined, lines), 3);
+  assert.equal(countChanges(now, hashes), 4);
 
   const store = fakeStore();
   store.state.set("files", { ...hashes, "src/a.ts": "別の内容" });
   const { report, events } = await run(reportOf([waiting("c1")]), { store });
   assert.match(notes(events), /^1 file has changed since the scan\. Candidates are checked against the current code\.$/m);
   assert.equal(report.verifications![0]!.changedFiles, 1);
-  assert.match(notes((await run(reportOf([waiting("c1")]))).events), /line counts only/);
+  const missing = fakeStore();
+  missing.saved.report = reportOf([waiting("c1")]);
+  await assert.rejects(() => run(undefined, { store: missing, hashes: false }).then((r) => r.report), /did not record file contents/);
 });
 
 test("なくなったファイルの候補は始めず、理由を書いて未検証のまま残す", async () => {
@@ -400,12 +397,8 @@ test("後からの検証には、保存した前回の終わり方、提出の�
   // Previous verifier's code must not become evidence for the new verdict.
   assert.deepEqual([report.findings[0]!.evidence, report.findings[0]!.verdict.runs], [null, []]);
 
-  // For legacy records without `attempt`, extract only from tool-generated text.
-  const taskFor = async (reason: string, evidence: Finding["evidence"]) =>
-    taskOf((await run(reportOf([{ ...waiting("c1"), evidence, verdict: { status: "open", reason, runs: [] } }]))).model.requests[0]!);
-  assert.match(await taskFor("Verification ended early. Last verdict: 目印がない\n2行目", EVIDENCE), /提出: 1回以上[\s\S]*目印がない\n2行目/);
-  assert.ok(!(await taskFor("担当者の意見", EVIDENCE)).includes("前回までの検証"));
-  assert.ok(!(await taskFor("Not verified.", null)).includes("前回までの検証"));
+  const withoutAttempt = await run(reportOf([{ ...waiting("c1"), evidence: EVIDENCE, verdict: { status: "open", reason: "Verification ended early. Last verdict: 目印がない", runs: [] } }]));
+  assert.ok(!taskOf(withoutAttempt.model.requests[0]!).includes("前回までの検証"));
 });
 
 test("提出せずに終わった試行も、試したことが次の検証に伝わる", async () => {
@@ -435,9 +428,9 @@ test("候補のファイルが変わっていたら、行番号がずれてい�
   // Unchanged files behave as before.
   assert.deepEqual(await check(hashes), { warned: false, turns: 2, refusal: undefined });
   assert.deepEqual(await check({ ...hashes, "src/b.ts": "別の内容" }), { warned: false, turns: 2, refusal: undefined });
-  // For legacy records without hashes, warn only when the line count differs.
-  assert.equal((await check(undefined)).warned, false);
-  assert.equal((await check(undefined, 49)).warned, true);
+  const missing = fakeStore();
+  missing.saved.report = reportOf([waiting("c1")]);
+  await assert.rejects(() => run(undefined, { store: missing, hashes: false }).then((r) => r.report), /did not record file contents/);
 });
 
 test("ツールの呼び出しを短い英文にする。引数が壊れていてもよい", () => {

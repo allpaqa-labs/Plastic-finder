@@ -20,7 +20,6 @@ import { ProjectFiles } from "./agents/workspace.ts";
 import type {
   Candidate,
   Evidence,
-  FileCoverage,
   Finding,
   JudgeRepro,
   OpenProject,
@@ -39,7 +38,7 @@ import { watchAgents } from "./engine/activity.ts";
 import { type AgentOutcome, type EngineEvent, runAgent } from "./engine/agent.ts";
 import { Budget } from "./engine/budget.ts";
 import type { ModelClient } from "./model/types.ts";
-import { type Lang, LANGS, many, reportLang, rt, t, writingIn } from "./i18n/index.ts";
+import { many, reportLang, rt, t, writingIn } from "./i18n/index.ts";
 import { oneLine } from "./report/text.ts";
 
 export interface VerifyDeps {
@@ -69,7 +68,7 @@ const concluded = (f: Finding) => f.settled === true || f.verdict.status !== "op
 
 /**
  * Return unsettled candidates sorted in verification order.
- * For older records without `settled`, fall back to the saved "findings" state containing only concluded findings.
+ * Saved findings cover results already persisted during the current verification pass.
  */
 export function unverified(report: ScanReport, savedFindings: readonly Finding[] | null | undefined): Finding[] {
   const saved = new Set(savedFindings?.map((f) => f.candidate.id));
@@ -80,34 +79,23 @@ export function unverified(report: ScanReport, savedFindings: readonly Finding[]
   return report.findings.filter((f) => !concluded(f) && !saved.has(f.candidate.id)).sort((a, b) => rank(a) - rank(b));
 }
 
-/** Number of files modified, added, or removed since the scan. Falls back to line counts for older records without hashes. */
-export function countChanges(
-  files: readonly SourceFile[],
-  hashes: Record<string, string> | null | undefined,
-  coverage: readonly FileCoverage[],
-): number {
-  const before = new Map<string, string | number>(hashes ? Object.entries(hashes) : coverage.map((c) => [c.path, c.lines]));
-  const same = files.filter((f) => before.get(f.path) === (hashes ? f.hash : f.lines)).length;
+/** Number of files modified, added, or removed since the scan. */
+export function countChanges(files: readonly SourceFile[], hashes: Record<string, string>): number {
+  const before = new Map(Object.entries(hashes));
+  const same = files.filter((f) => before.get(f.path) === f.hash).length;
   const added = files.filter((f) => !before.has(f.path)).length;
   return before.size - same + added;
 }
 
-/** Whether a candidate's file changed since the scan. Falls back to line counts for older records without hashes. */
-function hasChanged(file: SourceFile, hashes: Record<string, string> | null | undefined, coverage: readonly FileCoverage[]): boolean {
-  const before = hashes?.[file.path];
-  if (before !== undefined && file.hash !== undefined) return before !== file.hash;
-  const lines = coverage.find((c) => c.path === file.path)?.lines;
-  return lines !== undefined && lines !== file.lines;
+/** Whether a candidate's file changed since the scan. */
+function hasChanged(file: SourceFile, hashes: Record<string, string>): boolean {
+  const before = hashes[file.path];
+  return before !== undefined && file.hash !== undefined && before !== file.hash;
 }
 
-/** Previous attempt summary. For older records without `attempt`, extract only the judge's rejection prefix across languages, never agent-authored text. */
-function savedAttempt({ attempt, evidence, verdict }: Finding): VerifyAttempt | undefined {
-  if (attempt) return attempt;
-  // Match records written in any supported language.
-  const heads = (Object.keys(LANGS) as Lang[]).flatMap((lang) => writingIn(lang, () => [rt("Still being verified."), rt("Verification ended early.")].map((now) => `${now}${rt(" ")}${rt("Last verdict: {0}", "")}`)));
-  const head = heads.find((text) => verdict.reason.startsWith(text));
-  const rejection = evidence && head && verdict.reason.slice(head.length);
-  return rejection ? { ended: "", submissions: 1, rejection } : undefined;
+/** Previous attempt summary recorded on the finding. */
+function savedAttempt({ attempt }: Finding): VerifyAttempt | undefined {
+  return attempt;
 }
 
 /** Throws immediately if verification cannot start. If opening the target fails, `done` rejects and persisted state is untouched. */
@@ -128,7 +116,7 @@ export function startVerify(deps: VerifyDeps, options: VerifyOptions): VerifyJob
   const language = reportLang();
   return {
     stop: () => controller.abort(new Error(writingIn(language, () => rt("Stopped by the user")))),
-    done: verify(deps, options, report, candidates, new Set(saved?.map((f) => f.candidate.id)), controller.signal),
+    done: verify(deps, options, report, candidates, controller.signal),
   };
 }
 
@@ -137,7 +125,6 @@ async function verify(
   { runId, budgetUsd, maxParallel, onEvent }: VerifyOptions,
   original: ScanReport,
   findings: readonly Finding[],
-  settledBefore: ReadonlySet<string>,
   signal: AbortSignal,
 ): Promise<ScanReport> {
   const startedAt = new Date().toISOString();
@@ -169,10 +156,10 @@ async function verify(
   try {
     if (signal.aborted) return report;
     const hashes = store.loadState<Record<string, string>>(runId, "files");
-    const changedFiles = countChanges(project.files, hashes, original.coverage);
+    if (!hashes) throw new Error(t("This scan did not record file contents, so it cannot be verified."));
+    const changedFiles = countChanges(project.files, hashes);
     // Emit warnings after "ready" because the UI clears setup notices when verification starts.
     const warnings: string[] = [];
-    if (!hashes) warnings.push(t("This scan did not record file contents, so changes since then are detected by line counts only."));
     if (changedFiles > 0) {
       warnings.push(
         t(changedFiles === 1 ? "{0} has changed since the scan. Candidates are checked against the current code." : "{0} have changed since the scan. Candidates are checked against the current code.", many(changedFiles, "file")),
@@ -182,7 +169,7 @@ async function verify(
     for (const finding of findings) {
       const { file } = finding.candidate;
       const current = project.files.find((f) => f.path === file);
-      if (current) state.add(finding, hasChanged(current, hashes, original.coverage));
+      if (current) state.add(finding, hasChanged(current, hashes));
       else results.set(finding.candidate.id, open(finding, rt("Not verified: {0} no longer exists in the target.", file)));
     }
     if (results.size > 0) {
@@ -268,8 +255,7 @@ async function verify(
     const merged = latest.findings.map((f) => {
       const { id } = f.candidate;
       if (concluded(f)) return f;
-      // Mark legacy "investigated but open" findings as settled so they are distinguishable from unverified ones.
-      return settledBefore.has(id) ? { ...f, settled: true } : (results.get(id) ?? f);
+      return results.get(id) ?? f;
     });
     const complete =
       latest.complete ||

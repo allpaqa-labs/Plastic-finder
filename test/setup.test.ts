@@ -256,6 +256,7 @@ test("scan と verify は、設定してから同意を尋ね、頼まれたこ�
     const store = openStore(join(s.home, "plastic.db"));
     store.createRun({ id, target: s.target, startedAt: "s", limitUsd: 1 });
     store.finishRun(id, reportFor({ runId: id, target: s.target, budgetUsd: 1 }, { findings: [open], complete: false }));
+    store.saveState(id, "files", {});
     store.close();
     const argv = command === "scan" ? ["scan", "target"] : ["verify"];
     for (const leave of [KEY.esc, "\x03"]) {

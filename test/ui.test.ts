@@ -1477,7 +1477,7 @@ test("検証が失敗すると、理由を出して元に戻り、保存され�
 test("単位がすべて済んだ未完了の調査では、分かっている理由だけを書く", () => {
   const units = [unit("u1", "done", ["src/a.ts"])];
   const say = (extra: Partial<ScanReport>) => show(start(report({ units, ...extra }), 80, 40)).replace(/\s+/g, " ");
-  assert.match(say({}), /The final summary or some of the verification did not finish/);
+  assert.match(say({}), /The final summary did not finish/);
   assert.match(say({ summarized: false }), /The final summary did not finish/);
   assert.match(say({ summarized: true }), /Not every candidate was verified\./);
   assert.match(say({ summarized: true, findings: [] }), /the last candidates were verified later/);

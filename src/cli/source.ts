@@ -1,6 +1,5 @@
 // Builds the ResultsSource adapter connecting the CLI to the TUI.
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { ScanReport } from "../contracts.ts";
 import type { ResultsSource } from "../ui/index.ts";
@@ -20,11 +19,7 @@ export function createResultsSource(
   const source: ResultsSource = {
     runs: () => jobs.runs(),
     load: loadReport,
-    reportPath: (id) => {
-      // Older runs created before HTML reports existed only have report.md.
-      const html = join(home, id, "report.html");
-      return existsSync(html) ? html : join(home, id, "report.md");
-    },
+    reportPath: (id) => join(home, id, "report.html"),
     unverified: (id) => jobs.remaining(id),
     verify: (id, budgetUsd, onEvent, ids) => jobs.verify(id, budgetUsd, onEvent, ids),
     scan: (target, budgetUsd, onEvent, mode) => jobs.scan(target, budgetUsd, onEvent, undefined, mode),

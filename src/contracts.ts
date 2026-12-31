@@ -309,7 +309,7 @@ export interface ScanReport {
   interrupted?: true;
   /** Language used for scan text and reports. Older records without it render headings in English. */
   language?: Lang;
-  /** Scan depth (quick / standard / deep). Older records may contain legacy values (full / focus) or omit it. */
+  /** Scan depth (quick / standard / deep). */
   mode?: ScanMode;
 }
 

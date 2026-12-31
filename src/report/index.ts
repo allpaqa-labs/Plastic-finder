@@ -1,4 +1,4 @@
-import { normalizeScanMode } from "../agents/mode.ts";
+import { parseScanMode } from "../agents/mode.ts";
 import type { Candidate, ExcludedPath, Finding, Instruction, ReproRun, ScanReport, Trigger, UnitStatus, Verification } from "../contracts.ts";
 import { many, rt, type Text, toLang, writingIn } from "../i18n/index.ts";
 import { cap, clean } from "./text.ts";
@@ -136,19 +136,13 @@ function instruction({ text, delivered, reply }: Instruction): string {
 /** Explain why a scan with all work units done is still incomplete, stating only known facts. */
 function whyIncomplete(report: ScanReport, open: readonly Finding[]): string[] {
   const waiting = open.filter((f) => f.settled !== true).length;
-  if (report.summarized !== undefined) {
-    return [
-      ...(waiting > 0 ? [rt(waiting === 1 ? "The work units are done, but {0} has not been verified yet." : "The work units are done, but {0} have not been verified yet.", many(waiting, "candidate"))] : []),
-      ...(report.summarized ? [] : [rt("The work units are done, but the final summary did not finish normally.")]),
-    ];
-  }
-  // Older records do not record whether the chief finished normally.
-  if (waiting > 0) return [rt("The work units are done, but some candidates may not have been verified, or the final summary may not have finished.")];
-  if (report.verifications?.length) return [rt("The work units are done, but this older record does not say whether the final summary finished.")];
-  return [rt("The work units are done, but the final summary did not finish normally.")];
+  return [
+    ...(waiting > 0 ? [rt(waiting === 1 ? "The work units are done, but {0} has not been verified yet." : "The work units are done, but {0} have not been verified yet.", many(waiting, "candidate"))] : []),
+    ...(report.summarized ? [] : [rt("The work units are done, but the final summary did not finish normally.")]),
+  ];
 }
 
-/** Render headings and boilerplate in the scan's language; older records without one default to English. */
+/** Render headings and boilerplate in the scan's language. */
 export const renderMarkdown = (report: ScanReport): string => writingIn(toLang(report.language), () => render(report));
 
 function render(report: ScanReport): string {
@@ -161,19 +155,13 @@ function render(report: ScanReport): string {
   const ruledOut = pick("ruled_out").filter((f) => !f.withdrawn);
   const withdrawn = report.findings.filter((f) => f.withdrawn);
   const verifications = report.verifications ?? [];
-  // Older records cannot distinguish unverified candidates from those investigated and left undecided.
-  const separable = report.summarized !== undefined || verifications.length > 0;
   const undecided = open.filter((f) => f.settled === true);
   const waiting = open.filter((f) => f.settled !== true);
   const notDone = report.units.filter((u) => u.status !== "done");
 
   const out: string[] = [`# ${rt("Scan report")}`, "", `## ${rt("Conclusion")}`, ""];
   out.push(rt("- Confirmed bugs: **{0}**", confirmed.length));
-  out.push(
-    separable
-      ? rt("- Not verified yet: {0} / undecided after verification: {1} / ruled out: {2}", waiting.length, undecided.length, ruledOut.length)
-      : rt("- Unverified candidates: {0} / ruled out: {1}", open.length, ruledOut.length),
-  );
+  out.push(rt("- Not verified yet: {0} / undecided after verification: {1} / ruled out: {2}", waiting.length, undecided.length, ruledOut.length));
   if (withdrawn.length > 0) out.push(rt("- Withdrawn before verification: {0}", withdrawn.length));
   out.push(rt("- Scan status: {0}", rt(report.complete ? "all planned work units done" : "**incomplete**")));
   if (!report.complete) {
@@ -202,7 +190,7 @@ function render(report: ScanReport): string {
   out.push("", `## ${rt("Unverified candidates")}`, "");
   if (open.length === 0) out.push(rt("None."));
   else out.push(rt("These candidates were not reproduced, but were not ruled out either."), "");
-  const groups: Array<[string, Finding[]]> = separable ? [[rt("Not verified yet"), waiting], [rt("Undecided after verification"), undecided]] : [["", open]];
+  const groups: Array<[string, Finding[]]> = [[rt("Not verified yet"), waiting], [rt("Undecided after verification"), undecided]];
   for (const [heading, findings] of groups) {
     if (findings.length === 0) continue;
     if (heading) out.push(`### ${heading}`, "");
@@ -291,7 +279,7 @@ function render(report: ScanReport): string {
     out.push(rt(path ? "- Repository: {0} at commit {1}, only the folder {2}" : "- Repository: {0} at commit {1}", address, line(commit), line(path)));
   }
   out.push(rt("- Target: {0}", line(report.target)));
-  if (report.mode) out.push(rt("- Scan mode: {0}", line(normalizeScanMode(report.mode))));
+  if (report.mode) out.push(rt("- Scan mode: {0}", line(parseScanMode(report.mode) ?? report.mode)));
   out.push(rt("- Started: {0} / finished: {1}", line(report.startedAt), line(report.finishedAt)));
   out.push(costLine(verifications.length > 0 ? "- Cost of the scan: {0} (limit {1})" : "- Cost: {0} (limit {1})", report.cost));
   if (verifications.length > 0) {

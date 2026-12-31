@@ -89,7 +89,7 @@ Run `npm run plastic -- --help` for the full list of options and exit codes.
 | Option | Description |
 |---|---|
 | `--budget USD` | Hard cost limit in USD (default: `1`) |
-| `--mode LEVEL` | Scan depth: `quick`, `standard` (default), or `deep` (`--scan-mode` also accepted) |
+| `--mode LEVEL` | Scan depth: `quick`, `standard` (default), or `deep` |
 | `--parallel N` | Max concurrent hunters and verifiers, separately (`1–16`, default: `6`) |
 | `--provider NAME` | `deepseek`, `openai`, `anthropic`, `google`, or `openai-compatible` (`openai-compatible` requires `--base-url` or `baseUrl` in `plastic.config.json`) |
 | `--base-url URL` | Custom API endpoint (`https` only; `http` allowed for localhost) |

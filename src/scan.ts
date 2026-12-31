@@ -161,7 +161,7 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
   }
   // Emit warnings after "ready" because the UI clears setup notices when "ready" arrives.
   const hashes = project.files.flatMap((f) => (f.hash === undefined ? [] : [[f.path, f.hash] as const]));
-  if (hashes.length > 0) record(() => store.saveState(runId, "files", Object.fromEntries(hashes)));
+  record(() => store.saveState(runId, "files", Object.fromEntries(hashes)));
   if (profileError !== undefined && !signal.aborted) problem(rt("Could not collect metrics. Planning from size only: {0}", profileError));
   const { budgetWarning } = state;
   if (budgetWarning) problem(budgetWarning);
