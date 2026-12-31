@@ -241,7 +241,7 @@ function defaultModel(provider: ProviderKind): string {
 
 function missingKeyMessage(provider: ProviderKind): string {
   if (provider === "deepseek") return rt("No API key. Set the environment variable DEEPSEEK_API_KEY.");
-  if (provider === "openai-compatible") return rt("No API key. Set the environment variable OPENAI_COMPATIBLE_API_KEY.");
+  if (provider === "openai-compatible") return rt("No API key. Set env or apiKey ({env:VAR}) in plastic.config.json, or save a key for this origin.");
   const envName = PROVIDERS[provider].envKeys[0]!;
   return `No API key. Set the environment variable ${envName}.`;
 }

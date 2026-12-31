@@ -114,8 +114,9 @@ You can configure your provider and API key interactively via `/setting` → **P
 | `OPENAI_API_KEY` | API key for OpenAI. Overrides a saved OpenAI key. |
 | `ANTHROPIC_API_KEY` | API key for Anthropic. Overrides a saved Anthropic key. |
 | `GEMINI_API_KEY` | API key for Google Gemini (`GOOGLE_GENERATIVE_AI_API_KEY` also supported). Overrides a saved Gemini key. |
-| `OPENAI_COMPATIBLE_API_KEY` | API key for custom / `openai-compatible` endpoints. Overrides a key saved for that origin. |
 | `PLASTIC_HOME` | Directory where runs and credentials are stored (default: `runs/`) |
+
+Custom endpoints do not use a global key variable. Declare the environment variable names in `plastic.config.json`.
 
 ### `plastic.config.json` (Optional)
 
@@ -125,16 +126,32 @@ Place a `plastic.config.json` file in your working directory or the `Plastic-fin
 |---|---|
 | `provider` | Built-in provider name or `openai-compatible` (`openai-compatible` requires `baseUrl`) |
 | `baseUrl` | Custom API endpoint URL |
+| `env` | Ordered environment variable names that may supply a custom endpoint's API key |
+| `apiKey` | Environment reference only, such as `"{env:ACME_API_KEY}"`. Literal keys are rejected |
 | `model` | Default model ID |
 | `prices` | Token pricing (`HIT,MISS,OUTPUT` in USD per 1M tokens) |
 | `effort` | Reasoning effort (`low`, `medium`, `high`) |
 | `contextTokens` | Model context window size |
 | `stream` | Set `false` to disable streaming responses |
-| `roles` | Per-role model overrides for `chief`, `mapper`, `hunter`, and `verifier` |
+| `roles` | Per-role model overrides for `chief`, `mapper`, `hunter`, and `verifier`. A role may set its own `baseUrl`, `env`, and `apiKey` |
 
-- Saved keys are stored in `runs/credentials.json` with `0600` permissions, scoped strictly to the origin they were entered for, and redacted from UI output, logs, and reports. API keys cannot be placed in `plastic.config.json`. Setting a provider env var does not ignore this file: saved provider choice and keys for other origins still apply.
+Example custom endpoint:
+
+```json
+{
+  "provider": "openai-compatible",
+  "baseUrl": "https://llm.acme.example/v1",
+  "model": "qwen3-coder",
+  "prices": "0.1,1,2",
+  "env": ["ACME_API_KEY"],
+  "apiKey": "{env:ACME_API_KEY}"
+}
+```
+
+- Saved keys are stored in `runs/credentials.json` with `0600` permissions, scoped strictly to the origin they were entered for, and redacted from UI output, logs, and reports. Do not put a literal API key in `plastic.config.json`. Setting a provider env var does not ignore the credentials file: saved provider choice and keys for other origins still apply.
 - Connection precedence: CLI flags (`--provider`, `--model`, `--base-url`) → UI-selected provider → `plastic.config.json` → default DeepSeek (`deepseek-flash` at `https://api.deepseek.com`). Flags override only the fields they name; `--provider openai-compatible` keeps `baseUrl` from the config file when `--base-url` is omitted.
-- API key precedence for a destination: that provider's environment variable → key saved for that origin. Custom / `openai-compatible` endpoints use `OPENAI_COMPATIBLE_API_KEY` or a key saved for that origin. `DEEPSEEK_API_KEY` is used only for `api.deepseek.com`. A key is never sent to a different official provider host.
+- Built-in provider key precedence: that provider's environment variable → key saved for that origin. Overriding only `--base-url` or `baseUrl` for `deepseek`, `openai`, `anthropic`, or `google` keeps that provider's credentials.
+- Custom endpoint key precedence: first set variable in `env`, then `apiKey` `{env:VAR}`, then a key saved for that origin. `--base-url` with no config entry and no built-in `--provider` uses only a key saved for that origin. If nothing is found, the error names the expected environment variables or how to save a key.
 
 ---
 

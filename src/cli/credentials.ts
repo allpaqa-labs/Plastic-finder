@@ -8,7 +8,7 @@ import { oneLine } from "../report/text.ts";
 import type { ModelMenu } from "../ui/ask.ts";
 import type { Opening } from "../ui/index.ts";
 import type { ProviderChoice, ProviderSettings } from "../ui/setup.ts";
-import { builtInDefaults, choose, type Connection, type Defaults, MissingKeyError, parseBaseUrl, parsePrices, resolveConnection, withOfficialUrl } from "./connection.ts";
+import { builtInDefaults, choose, credentialLookup, type Connection, type Defaults, MissingKeyError, parseBaseUrl, parsePrices, resolveConnection, withOfficialUrl } from "./connection.ts";
 import { type CliContext, message, replaceFile, UsageError } from "./context.ts";
 
 /** Selected destination. "config" references plastic.config.json (without copying it); other variants use built-in defaults. */
@@ -41,6 +41,13 @@ const passes = (check: (text: string) => unknown) => (text: string) => {
 };
 const BUILT_IN_PROVIDERS = ["deepseek", "openai", "anthropic", "google"] as const;
 
+/** How to look up a key for one destination. */
+export type KeyLookup = {
+  provider?: ProviderKind;
+  /** Ordered env var names declared by a custom endpoint. */
+  envNames?: readonly string[];
+};
+
 /** Official API hosts and the provider whose env key may be sent there. */
 const HOST_PROVIDER: Readonly<Record<string, Exclude<ProviderKind, "openai-compatible">>> = {
   "api.deepseek.com": "deepseek",
@@ -56,8 +63,6 @@ const ENV_KEYS: Readonly<Record<Exclude<ProviderKind, "openai-compatible">, read
   google: ["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"],
 };
 
-/** Dedicated env var for custom / openai-compatible endpoints, analogous to LiteLLM's OPENAI_LIKE_API_KEY. */
-export const COMPATIBLE_API_KEY = "OPENAI_COMPATIBLE_API_KEY";
 const savedSchema = z.object({
   provider: z
     .union([
@@ -84,21 +89,18 @@ export class Credentials {
   readonly path: string;
   /** Reason the last save failed. Newly entered values still apply for the current process. */
   unsaved = "";
-  readonly #env: Readonly<Record<string, string>>;
+  readonly #env: Record<string, string | undefined>;
   #saved: Saved;
   /** All keys seen in this process. Never removed, because in-flight jobs may still hold older keys. */
   readonly #secrets = new Set<string>();
 
   constructor(home: string, env: Record<string, string | undefined>) {
     this.path = join(home, "credentials.json");
-    const trimmed: Record<string, string> = {};
-    for (const name of ["DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", COMPATIBLE_API_KEY]) {
+    this.#env = env;
+    for (const name of ["DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"]) {
       const value = env[name]?.trim() ?? "";
-      if (!value) continue;
-      trimmed[name] = value;
-      this.#secrets.add(value);
+      if (value) this.#secrets.add(value);
     }
-    this.#env = trimmed;
     // Always load saved credentials. An env key overrides only the destination it belongs to.
     this.#saved = this.#load();
   }
@@ -114,31 +116,32 @@ export class Credentials {
   }
 
   /** Env var name supplying the key for this destination, or "" when the key is saved or missing. */
-  envNameFor(url: URL, provider?: ProviderKind): string {
-    return this.#resolve(url, provider).env;
+  envNameFor(url: URL, lookup: KeyLookup = {}): string {
+    return this.#resolve(url, lookup).env;
   }
 
   /**
    * API key allowed for this destination.
    * Official hosts accept only that provider's env var or a key saved for the origin.
-   * Named openai/anthropic/google providers keep using their own env var even with a custom --base-url.
-   * Other custom / openai-compatible hosts use OPENAI_COMPATIBLE_API_KEY, then a key saved for that origin.
-   * DEEPSEEK_API_KEY is used only for api.deepseek.com.
+   * Overriding only the base URL of a built-in provider keeps that provider's credentials.
+   * Custom endpoints use the config env list / "{env:VAR}" apiKey, then a key saved for that origin.
    * Env keys win over saved keys for the same destination.
    */
-  keyFor(url: URL, provider?: ProviderKind): string {
-    return this.#resolve(url, provider).key;
+  keyFor(url: URL, lookup: KeyLookup = {}): string {
+    return this.#resolve(url, lookup).key;
   }
 
   #envValue(names: readonly string[]): { name: string; value: string } | undefined {
     for (const name of names) {
-      const value = this.#env[name];
-      if (value) return { name, value };
+      const value = this.#env[name]?.trim() ?? "";
+      if (!value) continue;
+      this.#secrets.add(value);
+      return { name, value };
     }
     return undefined;
   }
 
-  #resolve({ origin, hostname }: URL, provider?: ProviderKind): { key: string; env: string } {
+  #resolve({ origin, hostname }: URL, lookup: KeyLookup): { key: string; env: string } {
     const host = hostname.toLowerCase();
     const hostProvider = HOST_PROVIDER[host];
     if (hostProvider) {
@@ -146,12 +149,13 @@ export class Credentials {
       if (env) return { key: env.value, env: env.name };
       return { key: this.#saved.keys[origin] ?? "", env: "" };
     }
-    if (provider === "openai" || provider === "anthropic" || provider === "google") {
+    const provider = lookup.provider;
+    if (provider === "deepseek" || provider === "openai" || provider === "anthropic" || provider === "google") {
       const env = this.#envValue(ENV_KEYS[provider]);
       if (env) return { key: env.value, env: env.name };
       return { key: this.#saved.keys[origin] ?? "", env: "" };
     }
-    const env = this.#envValue([COMPATIBLE_API_KEY]);
+    const env = this.#envValue(lookup.envNames ?? []);
     if (env) return { key: env.value, env: env.name };
     return { key: this.#saved.keys[origin] ?? "", env: "" };
   }
@@ -190,13 +194,14 @@ export function providerSettings(context: CliContext): ProviderSettings {
   const choice = (provider: Provider | undefined, label: string, defaults: Defaults): ProviderChoice => {
     const url = parseBaseUrl(defaults.baseUrl);
     const kind = defaults.provider ?? (typeof provider === "string" && provider !== "config" ? provider : typeof provider === "object" && "provider" in provider ? provider.provider : undefined);
+    const lookup = credentialLookup(url, kind, defaults);
     return {
       provider,
       label,
       name: t("{0} via {1}", oneLine(defaults.model ?? "deepseek-flash", 200), url.host),
       host: url.host,
       origin: url.origin,
-      saved: credentials.keyFor(url, kind) !== "",
+      saved: credentials.keyFor(url, lookup) !== "",
     };
   };
   const builtInChoice = (id: BuiltInProvider, activeModel?: string): ProviderChoice => {
@@ -214,8 +219,8 @@ export function providerSettings(context: CliContext): ProviderSettings {
       }
     },
     info() {
-      const { config, baseUrl, modelName, provider: activeProvider } = choose(context);
-      const now = choice(undefined, "", { baseUrl, model: modelName, ...(activeProvider !== undefined && { provider: activeProvider }) });
+      const { config, base, baseUrl, modelName, provider: activeProvider } = choose(context);
+      const now = choice(undefined, "", { ...base, baseUrl, model: modelName, ...(activeProvider !== undefined && { provider: activeProvider }) });
       const fixed = options["base-url"] !== undefined;
       const fileDefaults = withOfficialUrl(config);
       const fromFile =
@@ -238,7 +243,7 @@ export function providerSettings(context: CliContext): ProviderSettings {
         now, fixed, choices,
         current: own ? choices.length : Math.max(0, choices.findIndex(matches)),
         server: own ? [own.baseUrl, own.model, own.prices] : ["", "", ""],
-        env: credentials.envNameFor(parseBaseUrl(baseUrl), activeProvider),
+        env: credentials.envNameFor(parseBaseUrl(baseUrl), credentialLookup(parseBaseUrl(baseUrl), activeProvider, base)),
         unsaved: credentials.unsaved !== "",
         path: credentials.path,
       };

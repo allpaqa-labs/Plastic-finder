@@ -372,12 +372,12 @@ test("環境変数のキーは、その接続先の保存キーより優先し�
     assert.ok(!show(at).includes(OTHER));
   }), 0);
   assert.equal(await s.cli("scan", "target", "--yes", "--plain"), 0);
+  assert.equal(readFileSync(s.file, "utf8"), before);
   assert.equal(await s.cli("scan", "target", "--yes", "--plain", "--base-url", "https://any.example", "--prices", "1,1,1"), 2);
-  assert.match(s.state.err, /OPENAI_COMPATIBLE_API_KEY is not set/);
-  s.deps.env.OPENAI_COMPATIBLE_API_KEY = OTHER;
+  assert.match(s.state.err, /No API key is saved for any\.example/);
+  s.save({ provider: "deepseek", keys: { [DEEPSEEK]: FAKE, "https://router.example": FAKE, "https://any.example": OTHER } });
   assert.equal(await s.cli("scan", "target", "--yes", "--plain", "--base-url", "https://any.example", "--prices", "1,1,1"), 0);
   assert.deepEqual(s.state.sent.map((o) => [o.apiKey, o.baseUrl]), [[OTHER, undefined], [OTHER, "https://any.example"]]);
-  assert.equal(readFileSync(s.file, "utf8"), before);
   s.deps.env.DEEPSEEK_API_KEY = "  ";
   assert.equal(await s.cli("scan", "target", "--yes", "--plain"), 0);
   assert.deepEqual(s.state.sent.at(-1), { apiKey: FAKE });
@@ -391,7 +391,7 @@ test("キーは、入力した接続先のほかには送らない", async () =>
   assert.deepEqual(s.state.sent.pop(), { ...CONFIG, apiKey: FAKE, prices: { cacheHit: 0.1, cacheMiss: 1, output: 2 } });
   for (const url of ["https://evil.example/v1", "https://router.example:444/v1", "https://router.example.evil.example", "http://localhost:1"]) {
     assert.equal(await s.cli("scan", "target", "--yes", "--plain", "--base-url", url, "--prices", "1,1,1"), 2, url);
-    assert.match(s.state.err, /no API key is saved for/);
+    assert.match(s.state.err, /No API key is saved for/);
     s.config({ ...CONFIG, baseUrl: url });
     assert.equal(await s.cli("scan", "target", "--yes", "--plain"), 2, url);
     s.config(CONFIG);

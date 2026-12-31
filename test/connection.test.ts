@@ -107,9 +107,13 @@ test("openai-compatible は base URL がなければ拒否し、--provider 指�
       JSON.stringify({ provider: "openai-compatible", baseUrl: "https://router.example/v1", model: "cfg-model", prices: "0.1,1,2" }),
     );
     const missingKey = makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK }, { provider: "openai-compatible" });
-    assert.throws(() => resolveConnection(missingKey), /OPENAI_COMPATIBLE_API_KEY is not set/);
+    assert.throws(() => resolveConnection(missingKey), /No API key is saved for router\.example/);
 
-    const merged = makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK, OPENAI_COMPATIBLE_API_KEY: COMPAT }, { provider: "openai-compatible" });
+    writeFileSync(
+      join(dir, "plastic.config.json"),
+      JSON.stringify({ provider: "openai-compatible", baseUrl: "https://router.example/v1", model: "cfg-model", prices: "0.1,1,2", env: ["ACME_API_KEY", "ACME_API_KEY_BACKUP"] }),
+    );
+    const merged = makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK, ACME_API_KEY_BACKUP: COMPAT }, { provider: "openai-compatible" });
     const chosen = choose(merged);
     assert.equal(chosen.baseUrl, "https://router.example/v1");
     assert.equal(chosen.modelName, "cfg-model");
@@ -150,20 +154,49 @@ test("role の別公式ホストには、メインの DeepSeek キーを流用�
   });
 });
 
-test("カスタム接続先は保存したオリジンキーを使い、DEEPSEEK_API_KEY には落とさない", () => {
+test("カスタム接続先は設定の env と保存キーを使い、平文の apiKey は拒否する", () => {
   withDir((dir) => {
     saveCredentials(dir, { keys: { "https://router.example": SAVED } });
-    const creds = new Credentials(dir, { DEEPSEEK_API_KEY: DEEPSEEK });
+    const creds = new Credentials(dir, { DEEPSEEK_API_KEY: DEEPSEEK, ACME_API_KEY: COMPAT });
+    assert.equal(creds.keyFor(new URL("https://router.example/v1"), { envNames: ["ACME_API_KEY"] }), COMPAT);
     assert.equal(creds.keyFor(new URL("https://router.example/v1")), SAVED);
     assert.equal(creds.keyFor(new URL("http://127.0.0.1:8080")), "");
-    const withEnv = new Credentials(dir, { DEEPSEEK_API_KEY: DEEPSEEK, OPENAI_COMPATIBLE_API_KEY: COMPAT });
-    assert.equal(withEnv.keyFor(new URL("https://router.example/v1")), COMPAT);
-    assert.equal(withEnv.envNameFor(new URL("https://router.example/v1")), "OPENAI_COMPATIBLE_API_KEY");
-    assert.equal(withEnv.keyFor(new URL("https://api.deepseek.com")), DEEPSEEK);
+    assert.equal(creds.keyFor(new URL("https://api.deepseek.com")), DEEPSEEK);
+
+    writeFileSync(join(dir, "plastic.config.json"), JSON.stringify({ baseUrl: "https://router.example/v1", model: "m", prices: "1,1,1", apiKey: "{env:ACME_API_KEY}" }));
+    const fromRef = resolveConnection(makeContext(dir, { ACME_API_KEY: COMPAT }));
+    assert.equal(fromRef.model.apiKey, COMPAT);
+
+    writeFileSync(join(dir, "plastic.config.json"), JSON.stringify({ baseUrl: "https://router.example/v1", model: "m", prices: "1,1,1", apiKey: COMPAT }));
+    assert.throws(() => resolveConnection(makeContext(dir, {})), /apiKey must be an environment reference/);
+  });
+});
+
+test("組み込みプロバイダーの base URL だけを変えても、そのプロバイダーのキーを使う", () => {
+  withDir((dir) => {
+    const conn = resolveConnection(makeContext(dir, { OPENAI_API_KEY: OPENAI, DEEPSEEK_API_KEY: DEEPSEEK }, { provider: "openai", "base-url": "https://llm-proxy.example/v1", prices: "0.1,1,2" }));
+    assert.equal(conn.model.apiKey, OPENAI);
+    assert.equal(conn.destination.host, "llm-proxy.example");
+  });
+});
+
+test("role のカスタム接続先は、その role の env を使う", () => {
+  withDir((dir) => {
+    writeFileSync(
+      join(dir, "plastic.config.json"),
+      JSON.stringify({
+        provider: "deepseek",
+        model: "deepseek-flash",
+        roles: { hunter: { baseUrl: "https://hunter.example/v1", model: "hunter-model", prices: "0.1,1,2", env: ["HUNTER_API_KEY"] } },
+      }),
+    );
+    assert.throws(() => resolveConnection(makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK })), /HUNTER_API_KEY/);
+    const conn = resolveConnection(makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK, HUNTER_API_KEY: COMPAT }));
+    assert.equal(conn.roleModels?.hunter?.apiKey, COMPAT);
   });
 });
 
 test("openai-compatible の AiSdkClient は base URL なしでは作らない", () => {
   assert.throws(() => new AiSdkClient({ provider: "openai-compatible", apiKey: DEEPSEEK, model: "x" }), /base URL/);
-  assert.throws(() => new AiSdkClient({ provider: "openai-compatible", apiKey: "", baseUrl: "https://router.example/v1" }), /OPENAI_COMPATIBLE_API_KEY/);
+  assert.throws(() => new AiSdkClient({ provider: "openai-compatible", apiKey: "", baseUrl: "https://router.example/v1" }), /plastic\.config\.json/);
 });

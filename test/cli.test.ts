@@ -92,7 +92,7 @@ function setup(options: Setup = {}) {
     close: async () => void state.closed++,
   } as unknown as ProjectSandbox;
   const deps: CliDeps = {
-    env: { DEEPSEEK_API_KEY: KEY, OPENAI_COMPATIBLE_API_KEY: KEY, PLASTIC_HOME: home, ...options.env },
+    env: { DEEPSEEK_API_KEY: KEY, PLASTIC_HOME: home, ...options.env },
     cwd: base,
     projectRoot: base,
     stdin,
@@ -128,7 +128,14 @@ function setup(options: Setup = {}) {
   };
   const runIds = () => readdirSync(home).filter((n) => /^\d{8}-/.test(n));
   const saved = () => JSON.parse(readFileSync(join(home, runIds()[0]!, "report.json"), "utf8")) as ScanReport;
-  return { base, target, home, state, deps, cli, runIds, saved };
+  /** CLI-only --base-url has no config env list, so tests that need a custom origin save a key for it. */
+  const saveOrigin = (origin: string) => {
+    mkdirSync(home, { recursive: true });
+    const path = join(home, "credentials.json");
+    const prev = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as { keys?: Record<string, string> }) : { keys: {} };
+    writeFileSync(path, JSON.stringify({ ...prev, keys: { ...prev.keys, [origin]: KEY } }));
+  };
+  return { base, target, home, state, deps, cli, runIds, saved, saveOrigin };
 }
 
 test("調査して報告を保存し、report と runs で読める", async () => {
@@ -282,6 +289,7 @@ test("同意: 端末では尋ね、送信先ごとに記憶する", async () => 
   s.deps.stdin = Object.assign(new PassThrough(), { isTTY: false });
   assert.equal(await s.cli("scan", s.target), 0);
   assert.match(s.state.err, /consent already given/);
+  s.saveOrigin("https://other.example");
   assert.equal(await s.cli("scan", s.target, "--base-url", "https://other.example/v1", "--prices", "1,1,1"), 2);
   assert.match(s.state.err, /API key is also sent to other\.example/);
 });
@@ -293,6 +301,7 @@ test("--base-url は https かループバックだけ", async () => {
     assert.doesNotMatch(s.state.err, /pw-secret/);
   }
   for (const good of ["http://localhost:8080", "http://127.0.0.1/v1", "http://[::1]:1"]) {
+    s.saveOrigin(new URL(good).origin);
     assert.equal(await s.cli("scan", s.target, "--yes", "--base-url", good), 0, good);
   }
 });
@@ -357,6 +366,8 @@ test("料金が分からないモデルや接続先には --prices が必要", a
   }
   assert.equal(s.state.loaded, 0);
 
+  s.saveOrigin("http://127.0.0.1:1");
+  s.saveOrigin("https://h.example");
   for (const argv of [["--model", "deepseek-flash"], ["--base-url", "https://api.deepseek.com/v1"], ["--base-url", "http://127.0.0.1:1"]]) {
     assert.equal(await scan(...argv), 0, argv.join(" "));
     assert.match(s.state.err, /cached input 0\.003 \/ input 0\.15 \/ output 0\.6/);
@@ -423,6 +434,7 @@ test("設定ファイルの接続先を使い、引数で変えたときは設�
   const file = join(s.deps.projectRoot, "plastic.config.json");
   const config = { baseUrl: "https://h.example/v1", model: "m", prices: "0.1,1,2", effort: "high", contextTokens: 328_000, stream: false };
   writeFileSync(file, JSON.stringify(config));
+  s.saveOrigin("https://h.example");
   assert.equal(await s.cli("scan", s.target, "--yes"), 0);
   assert.match(s.state.err, /sent to h\.example/);
   assert.deepEqual(passed.at(-1), { ...config, prices: { cacheHit: 0.1, cacheMiss: 1, output: 2 } });
@@ -1070,6 +1082,7 @@ test("開始画面: 端末と同じ内容で同意を尋ね、記録する。--y
   assert.equal(asked, undefined);
 
   agree = false;
+  s.saveOrigin("https://other.example");
   const other = ["--base-url", "https://other.example/v1", "--prices", "1,1,1"];
   assert.equal(await s.cli(...other), 0);
   const { host, details } = asked!;
