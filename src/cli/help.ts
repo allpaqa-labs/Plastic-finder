@@ -41,7 +41,7 @@ Options for report, runs:
 
 Config file:
   Put plastic.config.json in the current folder or the plastic-finder folder to change defaults.
-  Keys: provider, baseUrl, model, prices, effort, contextTokens, stream. The API key cannot be written there.
+  Keys: provider, baseUrl, model, prices, effort (low, high, or max), contextTokens, stream, roles. The API key cannot be written there.
 
 Environment variables:
   DEEPSEEK_API_KEY      API key for DeepSeek / custom endpoints (overrides saved key in credentials.json)

@@ -126,8 +126,8 @@ Place a `plastic.config.json` file in your working directory or the `Plastic-fin
 | `baseUrl` | Custom API endpoint URL |
 | `model` | Default model ID |
 | `prices` | Token pricing (`HIT,MISS,OUTPUT` in USD per 1M tokens) |
-| `effort` | Reasoning effort (`low`, `medium`, `high`) |
-| `contextTokens` | Model context window size |
+| `effort` | Reasoning effort (`low`, `high`, or `max`) |
+| `contextTokens` | Model context window size (integer, at least 64,000) |
 | `stream` | Set `false` to disable streaming responses |
 | `roles` | Per-role model overrides for `chief`, `mapper`, `hunter`, and `verifier` |
 

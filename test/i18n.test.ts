@@ -20,6 +20,9 @@ test("i18nキーは重複せず、制御文字を含まない", () => {
   for (const noun of COUNTS) assert.doesNotMatch(noun, /[\x00-\x1f\x7f]/, noun);
   assert.match(HELP.en, /^Usage:/);
   assert.doesNotMatch(HELP.en, /--lang|--report-lang/);
+  assert.match(HELP.en, /effort \(low, high, or max\)/);
+  assert.match(HELP.en, /\broles\b/);
+  assert.doesNotMatch(HELP.en, /effort \(low, medium, high\)/);
 });
 
 test("i18nキーの展開と複数形が正しく動き、値の中の番号は置き換えない", async () => {

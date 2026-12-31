@@ -320,6 +320,24 @@ test("静的解析パーサ(Oxlint / Ruff / go vet / Clippy)と riskScore への
   assert.match(rendered, /lint:3/);
 });
 
+test("plastic.config.json の effort は low / high / max だけを受け付ける", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pf-effort-"));
+  const file = join(dir, "plastic.config.json");
+  try {
+    for (const effort of ["low", "high", "max"] as const) {
+      writeFileSync(file, JSON.stringify({ effort }));
+      assert.equal(loadConfig(dir, dir).effort, effort);
+    }
+    writeFileSync(file, JSON.stringify({ effort: "medium" }));
+    assert.throws(
+      () => loadConfig(dir, dir),
+      (err: unknown) => err instanceof UsageError && /Error in plastic\.config\.json/.test(err.message),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("plastic.config.json の roles 設定を読み込める", () => {
   const dir = mkdtempSync(join(tmpdir(), "pf-roles-"));
   try {
