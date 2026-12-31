@@ -120,7 +120,7 @@ export function resolveConnection(context: CliContext): Connection {
   const knownHost = destination.hostname === "api.deepseek.com" || isLoopback(destination);
   if (!prices && !(knownModel && knownHost)) {
     throw new UsageError(
-      `${t("Prices for this model or destination are unknown, so the budget limit cannot be enforced.")}\n${t("Give the price per million tokens (dollars) with --prices HIT,MISS,OUTPUT or with prices in the config file plastic.config.json.")}`,
+      `${t("Prices for this model or destination are unknown, so the budget limit cannot be enforced.")}\n${t("Give the price per million tokens (dollars) with --prices cacheHit=N,cacheMiss=N,output=N or with prices in the config file plastic.config.json.")}`,
     );
   }
   const lookup = credentialLookup(destination, provider, base);
@@ -283,10 +283,7 @@ export function connect(
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ENV_REF = /^\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/;
 
-const pricesSchema = z.union([
-  z.string(),
-  z.strictObject({ cacheHit: z.number().positive(), cacheMiss: z.number().positive(), output: z.number().positive() }),
-]);
+const pricesSchema = z.strictObject({ cacheHit: z.number().positive(), cacheMiss: z.number().positive(), output: z.number().positive() });
 
 const credentialFields = {
   /** Ordered environment variable names that may supply this custom endpoint's API key. */
@@ -462,18 +459,33 @@ function isLoopback({ hostname }: URL): boolean {
   return hostname === "localhost" || hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(hostname);
 }
 
-/** `name` labels the input field in error messages. */
-export function parsePrices(text: string | Prices, name = "--prices"): Prices {
-  if (typeof text !== "string") {
-    if (text.cacheHit > 0 && text.cacheMiss > 0 && text.output > 0) return text;
-    throw new UsageError(t("{0} must be three positive numbers separated by commas, in the order HIT,MISS,OUTPUT.", name));
+const PRICE_KEYS = ["cacheHit", "cacheMiss", "output"] as const;
+
+/** Format prices for the CLI and the setup dialog. */
+export function formatPrices(prices: Prices): string {
+  return `cacheHit=${prices.cacheHit},cacheMiss=${prices.cacheMiss},output=${prices.output}`;
+}
+
+/** `name` labels the input field in error messages. Config passes an object; CLI and the setup dialog pass cacheHit=N,cacheMiss=N,output=N. */
+export function parsePrices(value: string | Prices, name = "--prices"): Prices {
+  const fail = () => new UsageError(t("{0} must be cacheHit=N,cacheMiss=N,output=N with three positive numbers.", name));
+  if (typeof value !== "string") {
+    if (value.cacheHit > 0 && value.cacheMiss > 0 && value.output > 0) return value;
+    throw fail();
   }
-  const values = text.split(",").map(Number);
-  if (values.length !== 3 || !values.every((v) => v > 0 && Number.isFinite(v))) {
-    throw new UsageError(t("{0} must be three positive numbers separated by commas, in the order HIT,MISS,OUTPUT.", name));
+  const prices: Partial<Prices> = {};
+  const parts = value.split(",");
+  if (parts.length !== 3) throw fail();
+  for (const part of parts) {
+    const match = /^(cacheHit|cacheMiss|output)\s*=\s*([0-9]*\.?[0-9]+)$/.exec(part.trim());
+    if (!match) throw fail();
+    const key = match[1] as (typeof PRICE_KEYS)[number];
+    const amount = Number(match[2]);
+    if (!(amount > 0) || !Number.isFinite(amount) || prices[key] !== undefined) throw fail();
+    prices[key] = amount;
   }
-  const [cacheHit, cacheMiss, output] = values as [number, number, number];
-  return { cacheHit, cacheMiss, output };
+  if (prices.cacheHit === undefined || prices.cacheMiss === undefined || prices.output === undefined) throw fail();
+  return { cacheHit: prices.cacheHit, cacheMiss: prices.cacheMiss, output: prices.output };
 }
 
 function describePrices(prices: Prices | undefined): string {

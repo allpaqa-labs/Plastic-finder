@@ -20,7 +20,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 const FAKE = "sk-fake-setup-0123456789";
 const OTHER = "sk-fake-other-9876543210";
 const DEEPSEEK = "https://api.deepseek.com";
-const CONFIG = { baseUrl: "https://router.example/v1", model: "cfg-model", prices: "0.1,1,2", effort: "high", contextTokens: 328_000, stream: false };
+const CONFIG = { baseUrl: "https://router.example/v1", model: "cfg-model", prices: { cacheHit: 0.1, cacheMiss: 1, output: 2 }, effort: "high", contextTokens: 328_000, stream: false };
 const paste = (text: string) => `\x1b[200~${text}\x1b[201~`;
 
 const open: Finding = {
@@ -208,9 +208,9 @@ test("ほかの接続先は、URL、モデル、料金を確かめ、誤りを�
     at = send(at, KEY.ctrlU, "https://llm.example:8443/v1", "\r", "\r");
     assert.match(show(at), /Enter the model name/);
     at = send(at, "my-model", "\r", "1,2", "\r");
-    assert.match(show(at), /Prices must be three positive numbers/);
+    assert.match(show(at), /Prices must be cacheHit=N,cacheMiss=N,output=N/);
     // Clearing an earlier field and advancing sends focus back to that invalid field
-    at = send(at, KEY.ctrlU, "1,2,3", KEY.up, KEY.ctrlU, KEY.down, "\r");
+    at = send(at, KEY.ctrlU, "cacheHit=1,cacheMiss=2,output=3", KEY.up, KEY.ctrlU, KEY.down, "\r");
     assert.deepEqual([at.setup!.field, at.setup!.error], [1, "Enter the model name."]);
     at = send(at, "my-model", "\r", "\r");
     assert.match(show(at), /API key for llm\.example:8443/);
@@ -219,7 +219,7 @@ test("ほかの接続先は、URL、モデル、料金を確かめ、誤りを�
     at = send(at, "\r", FAKE, "\r");
     assert.equal(source.connection, "my-model via llm.example:8443");
   });
-  assert.deepEqual(s.saved(), { provider: { baseUrl: "https://llm.example:8443/v1", model: "my-model", prices: "1,2,3" }, keys: { "https://llm.example:8443": FAKE } });
+  assert.deepEqual(s.saved(), { provider: { baseUrl: "https://llm.example:8443/v1", model: "my-model", prices: { cacheHit: 1, cacheMiss: 2, output: 3 } }, keys: { "https://llm.example:8443": FAKE } });
   s.deps.stdin = Object.assign(new PassThrough(), { isTTY: false });
   assert.equal(await s.cli("scan", s.target, "--yes"), 0);
   assert.deepEqual(s.state.sent, [{ apiKey: FAKE, baseUrl: "https://llm.example:8443/v1", model: "my-model", prices: { cacheHit: 1, cacheMiss: 2, output: 3 } }]);
@@ -346,8 +346,8 @@ test("保存できなければ知らせ、このプロセスの間だけ使う",
 test("壊れたファイルは、設定していないものとして扱い、中身を出さない", async () => {
   const keys = { [DEEPSEEK]: FAKE };
   const s = setup();
-  for (const bad of ["", "{", `"${FAKE}"`, "[]", { keys: { [DEEPSEEK]: "short" } }, { keys: { [DEEPSEEK]: `${FAKE} x` } }, { keys, provider: "nope" }, { keys, provider: { baseUrl: "http://x.example", model: "m", prices: "1,1,1" } },
-    { keys, provider: { baseUrl: "https://x.example", model: "m", prices: "0,0,0" } }, { provider: "deepseek" }]) {
+  for (const bad of ["", "{", `"${FAKE}"`, "[]", { keys: { [DEEPSEEK]: "short" } }, { keys: { [DEEPSEEK]: `${FAKE} x` } }, { keys, provider: "nope" }, { keys, provider: { baseUrl: "http://x.example", model: "m", prices: { cacheHit: 1, cacheMiss: 1, output: 1 } } },
+    { keys, provider: { baseUrl: "https://x.example", model: "m", prices: { cacheHit: 0, cacheMiss: 0, output: 0 } } }, { provider: "deepseek" }]) {
     s.save(bad);
     let setupNeeded: boolean | undefined;
     assert.equal(await withSource(s, [], (source) => (setupNeeded = source.provider!.needed())), 0);
@@ -374,10 +374,10 @@ test("環境変数のキーは、その接続先の保存キーより優先し�
   }), 0);
   assert.equal(await s.cli("scan", "target", "--yes", "--plain"), 0);
   assert.equal(readFileSync(s.file, "utf8"), before);
-  assert.equal(await s.cli("scan", "target", "--yes", "--plain", "--base-url", "https://any.example", "--prices", "1,1,1"), 2);
+  assert.equal(await s.cli("scan", "target", "--yes", "--plain", "--base-url", "https://any.example", "--prices", "cacheHit=1,cacheMiss=1,output=1"), 2);
   assert.match(s.state.err, /No API key is saved for any\.example/);
   s.save({ provider: "deepseek", keys: { [DEEPSEEK]: FAKE, "https://router.example": FAKE, "https://any.example": OTHER } });
-  assert.equal(await s.cli("scan", "target", "--yes", "--plain", "--base-url", "https://any.example", "--prices", "1,1,1"), 0);
+  assert.equal(await s.cli("scan", "target", "--yes", "--plain", "--base-url", "https://any.example", "--prices", "cacheHit=1,cacheMiss=1,output=1"), 0);
   assert.deepEqual(s.state.sent.map((o) => [o.apiKey, o.baseUrl]), [[FAKE, CONFIG.baseUrl], [OTHER, "https://any.example"]]);
   s.deps.env.DEEPSEEK_API_KEY = "  ";
   assert.equal(await s.cli("scan", "target", "--yes", "--plain"), 0);
@@ -391,7 +391,7 @@ test("キーは、入力した接続先のほかには送らない", async () =>
   assert.equal(await s.cli("scan", "target", "--yes", "--plain"), 0);
   assert.deepEqual(s.state.sent.pop(), { ...CONFIG, apiKey: FAKE, prices: { cacheHit: 0.1, cacheMiss: 1, output: 2 } });
   for (const url of ["https://evil.example/v1", "https://router.example:444/v1", "https://router.example.evil.example", "http://localhost:1"]) {
-    assert.equal(await s.cli("scan", "target", "--yes", "--plain", "--base-url", url, "--prices", "1,1,1"), 2, url);
+    assert.equal(await s.cli("scan", "target", "--yes", "--plain", "--base-url", url, "--prices", "cacheHit=1,cacheMiss=1,output=1"), 2, url);
     assert.match(s.state.err, /No API key is saved for/);
     s.config({ ...CONFIG, baseUrl: url });
     assert.equal(await s.cli("scan", "target", "--yes", "--plain"), 2, url);
@@ -399,7 +399,7 @@ test("キーは、入力した接続先のほかには送らない", async () =>
   }
   assert.equal(s.state.sent.length, 0);
   // With --base-url, skip provider selection and only ask for that endpoint's API key
-  await withSource(s, ["--base-url", "https://second.example", "--model", "m2", "--prices", "1,1,1"], (source) => {
+  await withSource(s, ["--base-url", "https://second.example", "--model", "m2", "--prices", "cacheHit=1,cacheMiss=1,output=1"], (source) => {
     const at = openSetup(starting(source));
     assert.match(show(at), /API key for second\.example/);
     assert.doesNotMatch(show(at), /shift\+tab/);

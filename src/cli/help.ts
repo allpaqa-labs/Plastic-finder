@@ -3,10 +3,10 @@ import type { Lang } from "../i18n/index.ts";
 
 export const HELP: Readonly<Record<Lang, string>> = {
   en: `Usage:
-  plastic [--parallel N] [--out DIR] [--yes] [--base-url URL] [--model NAME] [--prices HIT,MISS,OUTPUT]
-  plastic scan <dir|url> [--budget USD] [--parallel N] [--out DIR] [--yes] [--plain] [--base-url URL] [--model NAME] [--prices HIT,MISS,OUTPUT]
-  plastic resume [run-id] [--budget USD] [--parallel N] [--out DIR] [--yes] [--plain] [--base-url URL] [--model NAME] [--prices HIT,MISS,OUTPUT]
-  plastic verify [run-id] [--budget USD] [--parallel N] [--id IDS] [--severity LEVELS] [--yes] [--plain] [--base-url URL] [--model NAME] [--prices HIT,MISS,OUTPUT]
+  plastic [--parallel N] [--out DIR] [--yes] [--base-url URL] [--model NAME] [--prices cacheHit=N,cacheMiss=N,output=N]
+  plastic scan <dir|url> [--budget USD] [--parallel N] [--out DIR] [--yes] [--plain] [--base-url URL] [--model NAME] [--prices cacheHit=N,cacheMiss=N,output=N]
+  plastic resume [run-id] [--budget USD] [--parallel N] [--out DIR] [--yes] [--plain] [--base-url URL] [--model NAME] [--prices cacheHit=N,cacheMiss=N,output=N]
+  plastic verify [run-id] [--budget USD] [--parallel N] [--id IDS] [--severity LEVELS] [--yes] [--plain] [--base-url URL] [--model NAME] [--prices cacheHit=N,cacheMiss=N,output=N]
   plastic report [run-id] [--plain] [--format md|json|sarif|html]
   plastic runs [--plain] [--format plain|json]
   plastic rm <run-id>
@@ -31,8 +31,8 @@ Options for scan and verify (--out is for scan only; --id and --severity are for
                         openai-compatible requires --base-url or baseUrl in plastic.config.json
   --base-url URL        Destination. https only (http is allowed for your own machine).
   --model NAME          Model name, or provider/model such as openai/gpt-6.2-sol
-  --prices HIT,MISS,OUTPUT
-                        Price per million tokens in dollars: cached input, input, output.
+  --prices cacheHit=N,cacheMiss=N,output=N
+                        Price per million tokens in dollars.
   --allow-internet      Allow sandbox VMs to access the internet for this run
   --mode LEVEL          Scan depth: quick, standard (default), or deep (--scan-mode also works)
 
@@ -46,7 +46,7 @@ Config file:
   and from a local scan target. Project config overrides user config. JSONC comments are allowed.
   Keys: provider, baseUrl, model, prices, effort, contextTokens, stream, env, apiKey, headers.
   A literal API key cannot be written there. apiKey may be "{env:VAR}" only.
-  model may be provider/model. prices may be HIT,MISS,OUTPUT or an object.
+  model may be provider/model. prices is { "cacheHit", "cacheMiss", "output" }.
   provider openai-compatible requires baseUrl.
   Custom endpoints name their key variables with env, for example ["ACME_API_KEY"].
 

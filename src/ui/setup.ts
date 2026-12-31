@@ -73,7 +73,7 @@ export interface Setup {
 const FIELDS = [
   ["Base URL", "https://api.example.com/v1"],
   ["Model", "model-name"],
-  ["Prices: cached input, input, output", "0.003,0.15,0.6"],
+  ["Prices: cacheHit=N,cacheMiss=N,output=N", "cacheHit=0.003,cacheMiss=0.15,output=0.6"],
 ] as const;
 const ABOUT_SERVER = "The base URL is the part before /chat/completions. Prices are dollars per million tokens, used to keep to your budget.";
 const MAX_TYPED = 2000;

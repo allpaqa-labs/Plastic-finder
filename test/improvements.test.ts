@@ -347,7 +347,7 @@ test("roles の別ホストでAPIキーや料金が未設定なら明示エラ�
   const makeContext = (env: Record<string, string | undefined>): CliContext => ({
     deps: { projectRoot: dir, cwd: dir, env } as CliContext["deps"],
     options: {},
-    credentials: new Credentials(dir, { XDG_DATA_HOME: dir, HOME: dir, ...env }),
+    credentials: new Credentials({ XDG_DATA_HOME: dir, HOME: dir, ...env }),
     home: dir,
     dbPath: join(dir, "plastic.db"),
     redact: (v) => v,
@@ -362,7 +362,7 @@ test("roles の別ホストでAPIキーや料金が未設定なら明示エラ�
         provider: "deepseek",
         model: "deepseek-flash",
         roles: {
-          hunter: { provider: "openai", baseUrl: "https://api.openai.com/v1", model: "gpt-5.4-mini", prices: "0.075,0.75,4.5" },
+          hunter: { provider: "openai", baseUrl: "https://api.openai.com/v1", model: "gpt-5.4-mini", prices: { cacheHit: 0.075, cacheMiss: 0.75, output: 4.5 } },
         },
       }),
     );
@@ -394,7 +394,7 @@ test("roles の別ホストでAPIキーや料金が未設定なら明示エラ�
         provider: "deepseek",
         model: "deepseek-flash",
         roles: {
-          hunter: { provider: "openai", baseUrl: "https://api.openai.com/v1", model: "gpt-5.4-mini", prices: "0.075,0.75,4.5" },
+          hunter: { provider: "openai", baseUrl: "https://api.openai.com/v1", model: "gpt-5.4-mini", prices: { cacheHit: 0.075, cacheMiss: 0.75, output: 4.5 } },
         },
       }),
     );

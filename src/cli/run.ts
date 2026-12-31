@@ -73,7 +73,7 @@ function checkAllowedOptions(command: string, values: Record<string, unknown>) {
 
 export async function run(argv: readonly string[], deps: CliDeps): Promise<number> {
   const home = resolve(deps.cwd, deps.env.PLASTIC_HOME || join(deps.projectRoot, "runs"));
-  const credentials = new Credentials(home, deps.env);
+  const credentials = new Credentials(deps.env);
   // Never leak API keys into any output, including provider error messages.
   const { redact } = credentials;
   const say = (text: string) => void deps.stdout.write(`${redact(text)}\n`);

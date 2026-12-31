@@ -45,8 +45,8 @@ export type ProviderKind = "deepseek" | "openai" | "anthropic" | "google" | "ope
 export interface ModelPreset {
   readonly id: string;
   readonly label: string;
-  /** USD per million tokens (HIT,MISS,OUTPUT). Defaults to DeepSeek peak/off-peak pricing when omitted. */
-  readonly prices?: string;
+  /** USD per million tokens. Defaults to DeepSeek peak/off-peak pricing when omitted. */
+  readonly prices?: Prices;
 }
 
 export interface ProviderMeta {
@@ -65,8 +65,8 @@ export const PROVIDERS: Readonly<Record<Exclude<ProviderKind, "openai-compatible
     envKeys: ["DEEPSEEK_API_KEY"],
     models: [
       { id: "deepseek-flash", label: "DeepSeek V4.1 Flash" },
-      { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro", prices: "0.044,1.32,3.96" },
-      { id: "deepseek-v4-flash", label: "DeepSeek V4 Flash", prices: "0.006,0.3,1.2" },
+      { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro", prices: { cacheHit: 0.044, cacheMiss: 1.32, output: 3.96 } },
+      { id: "deepseek-v4-flash", label: "DeepSeek V4 Flash", prices: { cacheHit: 0.006, cacheMiss: 0.3, output: 1.2 } },
     ],
   },
   openai: {
@@ -75,9 +75,9 @@ export const PROVIDERS: Readonly<Record<Exclude<ProviderKind, "openai-compatible
     defaultModel: "gpt-6.3-astra",
     envKeys: ["OPENAI_API_KEY"],
     models: [
-      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", prices: "0.4,8,40" },
-      { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", prices: "0.1,2,10" },
-      { id: "gpt-6.1-terra", label: "GPT-6.1 Terra", prices: "0.05,1,5" },
+      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", prices: { cacheHit: 0.4, cacheMiss: 8, output: 40 } },
+      { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", prices: { cacheHit: 0.1, cacheMiss: 2, output: 10 } },
+      { id: "gpt-6.1-terra", label: "GPT-6.1 Terra", prices: { cacheHit: 0.05, cacheMiss: 1, output: 5 } },
     ],
   },
   anthropic: {
@@ -86,9 +86,9 @@ export const PROVIDERS: Readonly<Record<Exclude<ProviderKind, "openai-compatible
     defaultModel: "claude-sonnet-5-6",
     envKeys: ["ANTHROPIC_API_KEY"],
     models: [
-      { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", prices: "0.1,2,10" },
-      { id: "claude-opus-5-6", label: "Claude Opus 5.6", prices: "0.2,4,20" },
-      { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", prices: "0.01,0.1,0.5" },
+      { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", prices: { cacheHit: 0.1, cacheMiss: 2, output: 10 } },
+      { id: "claude-opus-5-6", label: "Claude Opus 5.6", prices: { cacheHit: 0.2, cacheMiss: 4, output: 20 } },
+      { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", prices: { cacheHit: 0.01, cacheMiss: 0.1, output: 0.5 } },
     ],
   },
   google: {
@@ -97,10 +97,10 @@ export const PROVIDERS: Readonly<Record<Exclude<ProviderKind, "openai-compatible
     defaultModel: "gemini-4-neon",
     envKeys: ["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"],
     models: [
-      { id: "gemini-4-neon", label: "Gemini 4 Neon", prices: "0.15,3,15" },
-      { id: "gemini-4-carbon", label: "Gemini 4 Carbon", prices: "0.2,4,20" },
-      { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", prices: "0.075,1.5,7.5" },
-      { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", prices: "0.075,0.75,3.75" },
+      { id: "gemini-4-neon", label: "Gemini 4 Neon", prices: { cacheHit: 0.15, cacheMiss: 3, output: 15 } },
+      { id: "gemini-4-carbon", label: "Gemini 4 Carbon", prices: { cacheHit: 0.2, cacheMiss: 4, output: 20 } },
+      { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", prices: { cacheHit: 0.075, cacheMiss: 1.5, output: 7.5 } },
+      { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", prices: { cacheHit: 0.075, cacheMiss: 0.75, output: 3.75 } },
     ],
   },
 };

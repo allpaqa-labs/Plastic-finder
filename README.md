@@ -94,7 +94,7 @@ Run `npm run plastic -- --help` for the full list of options and exit codes.
 | `--provider NAME` | `deepseek`, `openai`, `anthropic`, `google`, or `openai-compatible` (`openai-compatible` requires `--base-url` or `baseUrl` in `plastic.config.json`) |
 | `--base-url URL` | Custom API endpoint (`https` only; `http` allowed for localhost) |
 | `--model NAME` | Override the model ID |
-| `--prices HIT,MISS,OUT` | Price per 1M tokens in USD (cached input, uncached input, output) |
+| `--prices cacheHit=N,cacheMiss=N,output=N` | Price per 1M tokens in USD |
 | `--allow-internet` | Allow public internet access inside sandbox VMs for this run |
 | `--id c1,c2` | Verify specific candidate IDs only (`verify`) |
 | `--severity high,crit` | Verify candidates matching specific severities (`verify`) |
@@ -135,7 +135,7 @@ Plastic Finder merges config the way OpenCode does: user config first, then proj
 | `apiKey` | Environment reference only, such as `"{env:ACME_API_KEY}"`. Literal keys are rejected |
 | `headers` | Extra request headers. Values may use `"{env:VAR}"` |
 | `model` | Default model ID, or `provider/model` such as `openai/gpt-6.2-sol` |
-| `prices` | Token pricing: `HIT,MISS,OUTPUT` or `{ "cacheHit", "cacheMiss", "output" }` in USD per 1M tokens |
+| `prices` | Token pricing `{ "cacheHit", "cacheMiss", "output" }` in USD per 1M tokens |
 | `effort` | Reasoning effort (`low`, `high`, `max`) |
 | `contextTokens` | Model context window size |
 | `stream` | Set `false` to disable streaming responses |
@@ -148,13 +148,13 @@ Example custom endpoint:
   "provider": "openai-compatible",
   "baseUrl": "https://llm.acme.example/v1",
   "model": "qwen3-coder",
-  "prices": "0.1,1,2",
+  "prices": { "cacheHit": 0.1, "cacheMiss": 1, "output": 2 },
   "env": ["ACME_API_KEY"],
   "apiKey": "{env:ACME_API_KEY}"
 }
 ```
 
-- Saved keys are stored in `$XDG_DATA_HOME/plastic-finder/credentials.json` (default `~/.local/share/plastic-finder/credentials.json`) with `0600` permissions, scoped to the origin they were entered for, and redacted from output. An existing `runs/credentials.json` is copied there once. Do not put a literal API key in config.
+- Saved keys are stored in `$XDG_DATA_HOME/plastic-finder/credentials.json` (default `~/.local/share/plastic-finder/credentials.json`) with `0600` permissions, scoped to the origin they were entered for, and redacted from output. `runs/credentials.json` is not read. Do not put a literal API key in config.
 - Connection precedence: CLI flags (`--provider`, `--model`, `--base-url`) → merged config → provider saved in the UI → default DeepSeek. Project config is not overridden by a provider previously saved in the UI. `--model` and config `model` accept `provider/model`.
 - Key precedence, matching OpenCode: a key saved for that origin → the provider or config environment variable. In CI, set `XDG_DATA_HOME` to an empty directory so a saved developer key cannot override the environment variable.
 - Overriding only `--base-url` or `baseUrl` for a built-in provider keeps that provider's credentials. Custom endpoints use config `env`, then `apiKey` `{env:VAR}`, then a saved origin key. `--base-url` with no config entry uses only a saved origin key.

@@ -290,7 +290,7 @@ test("同意: 端末では尋ね、送信先ごとに記憶する", async () => 
   assert.equal(await s.cli("scan", s.target), 0);
   assert.match(s.state.err, /consent already given/);
   s.saveOrigin("https://other.example");
-  assert.equal(await s.cli("scan", s.target, "--base-url", "https://other.example/v1", "--prices", "1,1,1"), 2);
+  assert.equal(await s.cli("scan", s.target, "--base-url", "https://other.example/v1", "--prices", "cacheHit=1,cacheMiss=1,output=1"), 2);
   assert.match(s.state.err, /API key is also sent to other\.example/);
 });
 
@@ -359,9 +359,9 @@ test("料金が分からないモデルや接続先には --prices が必要", a
 
   for (const argv of [["--model", "other"], ["--base-url", "https://h.example"], ["--base-url", "https://api.deepseek.com.example"]]) {
     assert.equal(await scan(...argv), 2, argv.join(" "));
-    assert.match(s.state.err, /--prices HIT,MISS,OUTPUT or/);
+    assert.match(s.state.err, /--prices cacheHit=N,cacheMiss=N,output=N or/);
   }
-  for (const bad of ["1,2", "1,2,3,4", "0,1,1", "-1,1,1", "1,,1", "a,1,1", "1,1,Infinity"]) {
+  for (const bad of ["1,2,3", "cacheHit=1,cacheMiss=2", "cacheHit=0,cacheMiss=1,output=1", "cacheHit=1,cacheMiss=1,cacheMiss=1", "a=1,cacheMiss=1,output=1"]) {
     assert.equal(await scan(`--prices=${bad}`), 2, bad);
   }
   assert.equal(s.state.loaded, 0);
@@ -372,11 +372,11 @@ test("料金が分からないモデルや接続先には --prices が必要", a
     assert.equal(await scan(...argv), 0, argv.join(" "));
     assert.match(s.state.err, /cached input 0\.003 \/ input 0\.15 \/ output 0\.6/);
   }
-  assert.equal(await scan("--model", "other", "--base-url", "https://h.example", "--prices", "0.1, 1,2"), 0);
+  assert.equal(await scan("--model", "other", "--base-url", "https://h.example", "--prices", "cacheHit=0.1,cacheMiss=1,output=2"), 0);
   assert.match(s.state.err, /cached input 0\.1 \/ input 1 \/ output 2/);
   assert.deepEqual(passed.at(-1), { cacheHit: 0.1, cacheMiss: 1, output: 2 });
   assert.equal(await s.cli("--help"), 0);
-  assert.match(s.state.out, /--prices HIT,MISS,OUTPUT/);
+  assert.match(s.state.out, /--prices cacheHit=N,cacheMiss=N,output=N/);
 });
 
 /** Install a SQLite trigger that fails only the given operation (simulates a full disk or lock). */
@@ -432,7 +432,7 @@ test("設定ファイルの接続先を使い、引数で変えたときは設�
   const createModel = s.deps.createModel;
   s.deps.createModel = ({ apiKey: _, ...rest }) => (passed.push(rest), createModel({ apiKey: "", ...rest }));
   const file = join(s.deps.projectRoot, "plastic.config.json");
-  const config = { baseUrl: "https://h.example/v1", model: "m", prices: "0.1,1,2", effort: "high", contextTokens: 328_000, stream: false };
+  const config = { baseUrl: "https://h.example/v1", model: "m", prices: { cacheHit: 0.1, cacheMiss: 1, output: 2 }, effort: "high", contextTokens: 328_000, stream: false };
   writeFileSync(file, JSON.stringify(config));
   s.saveOrigin("https://h.example");
   assert.equal(await s.cli("scan", s.target, "--yes"), 0);
@@ -1083,7 +1083,7 @@ test("開始画面: 端末と同じ内容で同意を尋ね、記録する。--y
 
   agree = false;
   s.saveOrigin("https://other.example");
-  const other = ["--base-url", "https://other.example/v1", "--prices", "1,1,1"];
+  const other = ["--base-url", "https://other.example/v1", "--prices", "cacheHit=1,cacheMiss=1,output=1"];
   assert.equal(await s.cli(...other), 0);
   const { host, details } = asked!;
   assert.equal(host, "other.example");
