@@ -32,13 +32,17 @@ export const DEFAULT_SETTINGS: Readonly<UserSettings> = {
 const settingsFile = (home: string) => join(home, "settings.json");
 
 const cleanBool = (value: unknown, fallback: boolean): boolean => (typeof value === "boolean" ? value : fallback);
-const cleanScanMode = (value: unknown): ScanMode => normalizeScanMode(value, DEFAULT_SCAN_MODE);
+const cleanScanMode = (value: unknown): ScanMode => {
+  if (value === undefined) return DEFAULT_SCAN_MODE;
+  const mode = normalizeScanMode(value);
+  return mode;
+};
 const cleanScrollSpeed = (value: unknown): number => {
   if (typeof value !== "number" || !Number.isFinite(value)) return SCROLL_SPEED.default;
   return Math.max(SCROLL_SPEED.min, Math.min(SCROLL_SPEED.max, Math.round(value)));
 };
 
-/** Replaces missing or unrecognized values with defaults, clamping scrollSpeed to 1-10 and normalizing legacy scan modes. */
+/** Replaces missing values with defaults and clamps scrollSpeed to 1-10. An unknown scanMode is rejected. */
 export const cleanSettings = (value: Partial<Record<keyof UserSettings, unknown>> | null): UserSettings => {
   const raw = value && typeof value === "object" && !Array.isArray(value) ? value : {};
   const own = <K extends keyof UserSettings>(k: K) => (Object.hasOwn(raw, k) ? raw[k] : undefined);
@@ -53,11 +57,13 @@ export const cleanSettings = (value: Partial<Record<keyof UserSettings, unknown>
 };
 
 export function loadSettings(home: string): UserSettings {
+  let parsed: unknown;
   try {
-    return cleanSettings(JSON.parse(readFileSync(settingsFile(home), "utf8")) as Partial<UserSettings> | null);
+    parsed = JSON.parse(readFileSync(settingsFile(home), "utf8"));
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
+  return cleanSettings(parsed as Partial<UserSettings> | null);
 }
 
 export function saveSettings(home: string, settings: UserSettings) {

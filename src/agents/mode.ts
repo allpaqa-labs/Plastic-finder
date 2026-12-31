@@ -97,24 +97,25 @@ export const SCAN_MODES: Readonly<Record<ScanMode, ScanModeProfile>> = {
   },
 };
 
-/** Parses a value as ScanMode, mapping legacy names (`focus` / `full`) for backward compatibility. */
+/** Parses a value as ScanMode. Only quick, standard, and deep are accepted. */
 export function parseScanMode(value: unknown): ScanMode | undefined {
   if (typeof value !== "string") return undefined;
   switch (value.trim().toLowerCase()) {
     case "quick":
-    case "focus":
       return "quick";
     case "standard":
       return "standard";
     case "deep":
-    case "full":
       return "deep";
     default:
       return undefined;
   }
 }
 
-/** Normalizes unknown or missing values to `fallback` (defaults to `standard`). */
+/** Uses `fallback` only when the value is missing. An unknown value is not rewritten. */
 export function normalizeScanMode(value: unknown, fallback: ScanMode = DEFAULT_SCAN_MODE): ScanMode {
-  return parseScanMode(value) ?? fallback;
+  if (value === undefined || value === null || value === "") return fallback;
+  const mode = parseScanMode(value);
+  if (!mode) throw new Error(`Scan mode must be quick, standard, or deep.`);
+  return mode;
 }

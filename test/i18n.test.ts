@@ -36,7 +36,7 @@ test("i18nキーの展開と複数形が正しく動き、値の中の番号は�
   });
 });
 
-test("設定は保存した内容で読め、古い言語キーや壊れたJSONも安全に扱う", () => {
+test("設定は保存した内容で読め、未知のキーや壊れたJSONも安全に扱う", () => {
   const home = mkdtempSync(join(tmpdir(), "plastic-i18n-"));
   try {
     assert.deepEqual(loadSettings(home), DEFAULT_SETTINGS);
@@ -44,12 +44,11 @@ test("設定は保存した内容で読め、古い言語キーや壊れたJSON�
     saveSettings(home, custom);
     assert.deepEqual(loadSettings(home), custom);
     const file = join(home, "settings.json");
-    // Legacy scanMode values ("focus" / "full") remain loadable as "quick" / "deep"
     writeFileSync(file, '{"scanMode":"focus"}');
-    assert.equal(loadSettings(home).scanMode, "quick");
+    assert.throws(() => loadSettings(home), /quick, standard, or deep/);
     writeFileSync(file, '{"scanMode":"full"}');
-    assert.equal(loadSettings(home).scanMode, "deep");
-    // Legacy language keys and partial objects are filled in with defaults
+    assert.throws(() => loadSettings(home), /quick, standard, or deep/);
+    // Unknown keys are ignored and missing keys use defaults
     writeFileSync(file, '{"allowInternet":true,"displayLanguage":"ja","reportLanguage":"ja"}');
     assert.deepEqual(loadSettings(home), { ...DEFAULT_SETTINGS, allowInternet: true });
     // Out-of-range scrollSpeed values are clamped to 1..10

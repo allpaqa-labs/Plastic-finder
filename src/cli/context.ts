@@ -28,7 +28,6 @@ export interface CliOptions {
   severity?: string | undefined;
   "allow-internet"?: boolean | undefined;
   mode?: string | undefined;
-  "scan-mode"?: string | undefined;
 }
 
 export interface CliContext {

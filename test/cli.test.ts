@@ -699,7 +699,9 @@ test("調査の後、記録に失敗していても、同じ画面で残りの�
     tty: true,
     openProject: async () => fakeProject({ "a.ts": linesOf(20) }).project,
     createModel: () => new ScriptedModel((r) => (turnOf(r) === 0 ? use("read_file", { path: "a.ts" }) : use("evidence_submit", evidence))),
-    runScan: async (_, o) => {
+    runScan: async (parts, o) => {
+      const files = fakeProject({ "a.ts": linesOf(20) }).project.files;
+      parts.store.saveState(o.runId, "files", Object.fromEntries(files.map((f) => [f.path, f.hash!])));
       breakDb(s.home, "UPDATE");
       return reportFor(o, { complete: false, findings: [waiting] });
     },
@@ -1244,8 +1246,7 @@ test("openReport ユーティリティはいまの結果で report.html を書�
       const report = source.load(run!.id)!;
       const dir = join(s.home, run!.id);
       rmSync(join(dir, "report.html"));
-      // For legacy runs created before HTML reports existed, fall back to report.md
-      assert.equal(source.reportPath(run!.id), join(dir, "report.md"));
+      assert.equal(source.reportPath(run!.id), join(dir, "report.html"));
       assert.equal(source.openReport, undefined);
       const ctx = {
         deps: { openUrl: (url: string) => void s.state.urls.push(url) },
@@ -1270,7 +1271,7 @@ test("openReport ユーティリティはいまの結果で report.html を書�
   assert.equal(s.state.urls.length, 2, s.state.err);
 });
 
-test("scan の --mode / --scan-mode と設定既定(standard および保存済み値)が正しく反映される", async () => {
+test("scan の --mode と設定既定(standard および保存済み値)が正しく反映される", async () => {
   const seen: Array<string | undefined> = [];
   const s = setup({
     runScan: async (_, o) => {
@@ -1283,16 +1284,13 @@ test("scan の --mode / --scan-mode と設定既定(standard および保存済�
   // Saved depth in settings.json becomes the default when flags are omitted
   writeFileSync(join(s.home, "settings.json"), '{"scanMode":"deep"}\n');
   assert.equal(await s.cli("scan", s.target, "--yes"), 0);
-  // --mode / --scan-mode override settings; legacy focus/full names map to quick/deep
+  // --mode overrides settings. Old names focus and full are rejected.
   assert.equal(await s.cli("scan", s.target, "--yes", "--mode", "quick"), 0);
-  assert.equal(await s.cli("scan", s.target, "--yes", "--scan-mode", "standard"), 0);
-  assert.equal(await s.cli("scan", s.target, "--yes", "--mode", "focus"), 0);
-  assert.equal(await s.cli("scan", s.target, "--yes", "--mode", "full"), 0);
-  assert.deepEqual(seen, ["standard", "deep", "quick", "standard", "quick", "deep"]);
-  // Invalid values or conflicting --mode and --scan-mode exit with code 2
+  assert.deepEqual(seen, ["standard", "deep", "quick"]);
   assert.equal(await s.cli("scan", s.target, "--yes", "--mode", "ultra"), 2);
   assert.match(s.state.err, /--mode must be quick, standard, or deep/);
   s.state.err = "";
-  assert.equal(await s.cli("scan", s.target, "--yes", "--mode", "quick", "--scan-mode", "deep"), 2);
-  assert.match(s.state.err, /cannot be set to different values/);
+  assert.equal(await s.cli("scan", s.target, "--yes", "--mode", "focus"), 2);
+  assert.equal(await s.cli("scan", s.target, "--yes", "--mode", "full"), 2);
+  assert.equal(await s.cli("scan", s.target, "--yes", "--scan-mode", "deep"), 2);
 });

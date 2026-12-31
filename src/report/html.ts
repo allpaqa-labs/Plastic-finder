@@ -1,7 +1,7 @@
 // Self-contained browser report with no external fetches.
 // Content comes from AI reading untrusted code, so always pass strings through `text` or `prose`.
 import { createHash } from "node:crypto";
-import { normalizeScanMode } from "../agents/mode.ts";
+import { parseScanMode } from "../agents/mode.ts";
 import type { Candidate, ExcludedPath, Finding, ScanReport, Trigger, UnitStatus, Verification } from "../contracts.ts";
 import { displayLang, many, rt, type Text, toLang, writingIn } from "../i18n/index.ts";
 import { depthLabel } from "../ui/ask.ts";
@@ -171,7 +171,7 @@ ${section("Run", facts([
     ...(origin ? [["Repository", `${address} <code>${line(origin.commit.slice(0, 10))}</code>${origin.path ? ` ${line(origin.path)}` : ""}`]] : [["Target", `<code>${line(report.target, 2000)}</code>`]]) as Array<[Text, string]>,
     ["Started", escape(localTime(report.startedAt))],
     ["Duration", escape(run.duration)],
-    ...(report.mode ? [["Scan mode", say(depthLabel(normalizeScanMode(report.mode)))]] : []) as Array<[Text, string]>,
+    ...(parseScanMode(report.mode) ? [["Scan mode", say(depthLabel(parseScanMode(report.mode)!))]] : []) as Array<[Text, string]>,
     ["Cost", `${escape(usd(report.cost.spentUsd))} / ${escape(usd(report.cost.limitUsd))}`],
     ...(verifications.length ? [["Later verification", escape(usd(run.laterUsd))]] : []) as Array<[Text, string]>,
     ["Model", line(run.models)],
@@ -321,7 +321,7 @@ if(navigator.clipboard)for(const box of document.querySelectorAll(".code")){
 /** Strict CSP allowing only the hashed inline script above, blocking any injected script even if escaping ever fails. */
 export const HTML_POLICY = `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${createHash("sha256").update(SCRIPT).digest("base64")}'; base-uri 'none'; form-action 'none'`;
 
-/** Render headings in the scan's language; older records without one fall back to the display language. */
+/** Render headings in the scan's language. */
 export function renderHtml(report: ScanReport, { running = false }: { running?: boolean } = {}): string {
   const lang = report.language === undefined ? displayLang() : toLang(report.language);
   return writingIn(lang, () => {

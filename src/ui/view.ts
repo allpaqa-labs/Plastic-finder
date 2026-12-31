@@ -90,7 +90,7 @@ function unfinished({ report, count, units, undone }: RunView): string {
   if (!units.length) return t("Stopped early. Nothing was examined.");
   if (undone) return t("Stopped early. Bugs may remain in {0}.", many(undone, "unfinished unit"));
   if (report.summarized) return t(count.open + count.verifying ? "Not every candidate was verified." : "Stopped early, but the last candidates were verified later.");
-  return t(report.summarized === undefined ? "The final summary or some of the verification did not finish." : "The final summary did not finish.");
+  return t("The final summary did not finish.");
 }
 
 /** Concise status notes and suggested next commands shown at the top of the feed. */

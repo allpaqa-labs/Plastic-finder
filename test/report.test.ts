@@ -166,11 +166,10 @@ test("未完了の理由は、分かっていることだけを書く", () => {
   assert.match(head({ summarized: false }), summaryFailed);
   assert.doesNotMatch(head({ summarized: false }), /not been verified/);
 
-  // For legacy records lacking `summarized`, do not claim either cause definitively when unverified candidates exist
   assert.match(head({}), summaryFailed);
-  const older = head({ findings: [open] });
-  assert.match(older, /may not have been verified, or the final summary may not have finished/);
-  assert.match(older, /Unverified candidates: 1/);
+  const current = head({ findings: [open] });
+  assert.match(current, /has not been verified yet/);
+  assert.match(current, /Not verified yet: 1/);
 });
 
 test("後からの検証を、費用を分けて載せる", () => {
@@ -290,10 +289,10 @@ test("counterevidence と severityReason は Markdown と HTML に載り、な�
   assert.doesNotMatch(renderHtml(report({ findings: [base] })), /Severity rationale/);
 });
 
-test("スキャン深度(mode)は Markdown と HTML の報告書に表示され、旧値も正規化される", () => {
+test("スキャン深度(mode)は Markdown と HTML の報告書に表示される", () => {
   assert.match(renderMarkdown(report({ mode: "quick" })), /- Scan mode: quick/);
   assert.match(renderHtml(report({ mode: "deep" })), /<dt>Scan mode<\/dt><dd>Deep<\/dd>/);
-  assert.match(renderMarkdown(report({ mode: "focus" as "quick" })), /- Scan mode: quick/);
-  assert.match(renderHtml(report({ mode: "full" as "deep" })), /<dt>Scan mode<\/dt><dd>Deep<\/dd>/);
+  assert.doesNotMatch(renderMarkdown(report({ mode: "focus" as "quick" })), /Scan mode: quick/);
+  assert.doesNotMatch(renderHtml(report({ mode: "full" as "deep" })), /<dd>Deep<\/dd>/);
   assert.doesNotMatch(renderMarkdown(report()), /Scan mode:/);
 });

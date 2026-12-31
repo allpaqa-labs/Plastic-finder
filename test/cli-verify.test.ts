@@ -93,6 +93,8 @@ function setup(options: Setup = {}) {
     const store = openStore(join(home, "plastic.db"));
     store.createRun({ id: runId, target, startedAt: runId, limitUsd: 1 });
     store.finishRun(runId, report);
+    const files = fakeProject({ "src/a.ts": linesOf(20) }).project.files;
+    store.saveState(runId, "files", Object.fromEntries(files.map((f) => [f.path, f.hash!])));
     store.close();
   };
   save(ID, options.findings ?? [waiting("c1"), waiting("c2", "low"), waiting("c3")]);

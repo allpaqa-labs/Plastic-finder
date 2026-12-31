@@ -84,7 +84,7 @@ function isAlive({ pid, startedAt }: ProcessMark): boolean {
   return now === undefined || !(Math.abs(Date.parse(now) - Date.parse(startedAt!)) > 2_000);
 }
 
-/** Returns current state of a run with no recorded finish time (undefined for legacy records). `own` is the runId active in this process. */
+/** Returns current state of a run with no recorded finish time. `own` is the runId active in this process. */
 export function stateOf(store: RunStore, runId: string, own: string | undefined): RunSummary["state"] {
   const mark = store.loadState<ProcessMark>(runId, PROCESS);
   if (!Number.isSafeInteger(mark?.pid) || mark!.pid <= 0) return undefined;

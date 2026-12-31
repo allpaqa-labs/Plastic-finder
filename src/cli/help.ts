@@ -25,7 +25,8 @@ Options for scan and verify (--out is for scan only; --id and --severity are for
   --parallel N          Number of agents that look for bugs at once (1-16). Default 6.
   --out DIR             Also write the report to this folder (outside the target)
   --id c1,c2            Verify only the specified candidate IDs (verify only)
-  --severity high,crit  Verify only candidates with these severities (verify only)
+  --severity high,critical
+                        Verify only candidates with these severities (verify only)
   --yes                 Consent to sending code, for this time only
   --provider NAME       AI provider: deepseek, openai, anthropic, google, or openai-compatible
                         openai-compatible requires --base-url or baseUrl in plastic.config.json
@@ -34,7 +35,7 @@ Options for scan and verify (--out is for scan only; --id and --severity are for
   --prices cacheHit=N,cacheMiss=N,output=N
                         Price per million tokens in dollars.
   --allow-internet      Allow sandbox VMs to access the internet for this run
-  --mode LEVEL          Scan depth: quick, standard (default), or deep (--scan-mode also works)
+  --mode LEVEL          Scan depth: quick, standard (default), or deep
 
 Options for report, runs:
   --plain               Print text instead of opening the viewer (automatic when not in a terminal)
