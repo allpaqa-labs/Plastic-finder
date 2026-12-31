@@ -432,7 +432,7 @@ test("設定ファイルの接続先を使い、引数で変えたときは設�
   const createModel = s.deps.createModel;
   s.deps.createModel = ({ apiKey: _, ...rest }) => (passed.push(rest), createModel({ apiKey: "", ...rest }));
   const file = join(s.deps.projectRoot, "plastic.config.json");
-  const config = { baseUrl: "https://h.example/v1", model: "m", prices: { cacheHit: 0.1, cacheMiss: 1, output: 2 }, effort: "high", contextTokens: 328_000, stream: false };
+  const config = { baseUrl: "https://h.example/v1", model: "m", prices: { cacheHit: 0.1, cacheMiss: 1, output: 2 }, contextTokens: 328_000, stream: false };
   writeFileSync(file, JSON.stringify(config));
   s.saveOrigin("https://h.example");
   assert.equal(await s.cli("scan", s.target, "--yes"), 0);
@@ -442,10 +442,11 @@ test("設定ファイルの接続先を使い、引数で変えたときは設�
   assert.equal(await s.cli("scan", s.target, "--yes", "--base-url", "https://api.deepseek.com"), 0);
   assert.deepEqual(passed.at(-1), { baseUrl: "https://api.deepseek.com" });
 
-  for (const bad of ["{", JSON.stringify({ ...config, apiKey: "x" }), JSON.stringify({ modle: "m" })]) {
+  for (const bad of ["{", JSON.stringify({ ...config, apiKey: "x" }), JSON.stringify({ modle: "m" }), JSON.stringify({ ...config, effort: "high" }), JSON.stringify({ roles: { mapper: { effort: "low" } } })]) {
     writeFileSync(file, bad);
     assert.equal(await s.cli("scan", s.target, "--yes"), 2, bad);
     assert.match(s.state.err, /Error in plastic\.config\.json/);
+    if (bad.includes("effort")) assert.match(s.state.err, /effort/);
   }
   assert.equal(passed.length, 2);
 });

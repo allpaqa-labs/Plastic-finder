@@ -20,7 +20,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 const FAKE = "sk-fake-setup-0123456789";
 const OTHER = "sk-fake-other-9876543210";
 const DEEPSEEK = "https://api.deepseek.com";
-const CONFIG = { baseUrl: "https://router.example/v1", model: "cfg-model", prices: { cacheHit: 0.1, cacheMiss: 1, output: 2 }, effort: "high", contextTokens: 328_000, stream: false };
+const CONFIG = { baseUrl: "https://router.example/v1", model: "cfg-model", prices: { cacheHit: 0.1, cacheMiss: 1, output: 2 }, contextTokens: 328_000, stream: false };
 const paste = (text: string) => `\x1b[200~${text}\x1b[201~`;
 
 const open: Finding = {
@@ -418,10 +418,10 @@ test("設定ファイルの接続先は、画面で保存したプロバイダ�
   assert.deepEqual(await scan("--base-url", CONFIG.baseUrl), fromFile);
   s.save({ provider: "config", keys: { "https://router.example": OTHER } });
   assert.deepEqual(await scan(), fromFile);
-  s.config({ ...CONFIG, model: "newer", effort: "max" });
-  assert.deepEqual(await scan(), { ...fromFile, model: "newer", effort: "max" });
+  s.config({ ...CONFIG, model: "newer" });
+  assert.deepEqual(await scan(), { ...fromFile, model: "newer" });
   // When plastic.config.json points at DeepSeek, do not list the same endpoint twice
-  s.config({ model: "deepseek-flash", effort: "low" });
+  s.config({ model: "deepseek-flash" });
   await withSource(s, [], (source) => {
     const { choices } = source.provider!.info();
     assert.deepEqual(choices.map((c) => c.provider), ["config", "openai", "anthropic", "google"]);

@@ -16,7 +16,7 @@ export interface ToolSpec {
   parameters: Record<string, unknown>;
 }
 
-export type Effort = "low" | "high" | "max";
+export type Effort = "low" | "high";
 
 export interface ModelRequest {
   messages: readonly Message[];

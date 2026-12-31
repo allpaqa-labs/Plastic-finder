@@ -5,7 +5,7 @@ import { parseScanMode } from "../agents/mode.ts";
 import type { CollectProfile, JudgeRepro, OpenProject } from "../contracts.ts";
 import { displayLang, t } from "../i18n/index.ts";
 import type { Prices, ProviderKind } from "../model/ai-sdk.ts";
-import type { Effort, ModelClient } from "../model/types.ts";
+import type { ModelClient } from "../model/types.ts";
 import { renderHtml } from "../report/html.ts";
 import { renderJson, renderMarkdown, renderSarif } from "../report/index.ts";
 import { oneLine } from "../report/text.ts";
@@ -38,7 +38,7 @@ export interface CliDeps {
   stdin: NodeJS.ReadableStream & { isTTY?: boolean };
   stdout: NodeJS.WritableStream & { isTTY?: boolean };
   stderr: NodeJS.WritableStream;
-  createModel: (options: { provider?: ProviderKind; apiKey: string; model?: string; baseUrl?: string; prices?: Prices; effort?: Effort; contextTokens?: number; stream?: boolean; headers?: Record<string, string> }) => ModelClient;
+  createModel: (options: { provider?: ProviderKind; apiKey: string; model?: string; baseUrl?: string; prices?: Prices; contextTokens?: number; stream?: boolean; headers?: Record<string, string> }) => ModelClient;
   /** Loaded lazily only when starting a scan or verification (brings in VM dependencies). */
   loadScanParts: () => Promise<ScanParts>;
   /** Opens the TUI. Starts on the run list when `opening` is omitted. */

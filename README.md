@@ -89,7 +89,7 @@ Run `npm run plastic -- --help` for the full list of options and exit codes.
 | Option | Description |
 |---|---|
 | `--budget USD` | Hard cost limit in USD (default: `1`) |
-| `--mode LEVEL` | Scan depth: `quick`, `standard` (default), or `deep` |
+| `--mode LEVEL` | Scan depth: `quick`, `standard` (default), or `deep`. Also chooses reasoning effort |
 | `--parallel N` | Max concurrent hunters and verifiers, separately (`1–16`, default: `6`) |
 | `--provider NAME` | `deepseek`, `openai`, `anthropic`, `google`, or `openai-compatible` (`openai-compatible` requires `--base-url` or `baseUrl` in `plastic.config.json`) |
 | `--base-url URL` | Custom API endpoint (`https` only; `http` allowed for localhost) |
@@ -136,10 +136,11 @@ Plastic Finder merges config the way OpenCode does: user config first, then proj
 | `headers` | Extra request headers. Values may use `"{env:VAR}"` |
 | `model` | Default model ID, or `provider/model` such as `openai/gpt-6.2-sol` |
 | `prices` | Token pricing `{ "cacheHit", "cacheMiss", "output" }` in USD per 1M tokens |
-| `effort` | Reasoning effort (`low`, `high`, `max`) |
 | `contextTokens` | Model context window size |
 | `stream` | Set `false` to disable streaming responses |
 | `roles` | Per-role model overrides for `chief`, `mapper`, `hunter`, and `verifier`. A role may set its own `baseUrl`, `env`, and `apiKey` |
+
+Reasoning effort is chosen by the scan mode (`quick`, `standard`, or `deep`) and by each agent's phase. It is not a config key. A config file that still contains `effort` is rejected.
 
 Example custom endpoint:
 

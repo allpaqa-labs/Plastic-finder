@@ -87,6 +87,7 @@
 - `running` の調査を開くと、途中の結果と、いつ時点のものかを出す。終わるまで `/verify` は断る。
 - 文を打つとフォルダの場所か、GitHubの公開リポジトリのURLになる。同じ名前のフォルダが実在すれば、そちらを優先する。URLは、上限と同意を尋ねた後に取得する。コマンドと一致しなければ、`/` で始まっていても場所として扱う。
 - モデル(必要な場合)、スキャン深度(`Quick` / `Standard` / `Deep`、選んだ値は次回の既定として保存)、費用の上限、(初めての送り先なら)コードを送ることへの同意、の順に尋ねる。同意は「Cancel」を選んだ状態で出し、続けて押したEnterで同意したことにしない。`Shift+Tab` で前の段に戻れる。
+- 推論の強さ（effort）は利用者が選ばない。スキャン深度と、各担当者の段階（計画、読了前、読了後、打ち切り後の再試行）が `low` か `high` を決める。`plastic.config.json` の `effort` は受け付けず、残っている設定は読み込みエラーにする。
 - 調査を始められなければ、理由を出してこの画面に戻る。`/new` でいつでも戻れる(調査中と検証中を除く)。
 
 ## 接続先とAPIキーの設定
@@ -106,7 +107,7 @@
 
 ## 設定と言語
 - `/setting` は OpenCode CLI の `Dialog` (`dialogWidth: 60`、`DIALOG_INSET: 3`、`top = height / 4`) + `DialogSelect` として、暗く落とした現在の画面の上に表示する(`NO_COLOR` では罫線枠で囲む)。
-- 項目は、Sandbox (`Allow internet access in sandbox VMs`)、Appearance (`Animations`)、Input (`Mouse`、`Scroll speed`、`Shortcut hints`)、Scan (`Scan mode`: `Quick` / `Standard` / `Deep`、既定は `Standard`)、AI provider (`Provider and API key`)。選択中は OpenCode の `DialogSelectChoice` (`‹ Enabled ›` / `‹ on ›` / `‹ 3 ›` / `‹ Standard ›` / `↵`)で表示し、各項目の下に説明行は置かない。
+- 項目は、Sandbox (`Allow internet access in sandbox VMs`)、Appearance (`Animations`)、Input (`Mouse`、`Scroll speed`、`Shortcut hints`)、Scan (`Scan mode`: `Quick` / `Standard` / `Deep`、既定は `Standard`)、AI provider (`Provider and API key`)。選択中は OpenCode の `DialogSelectChoice` (`‹ Enabled ›` / `‹ on ›` / `‹ 3 ›` / `‹ Standard ›` / `↵`)で表示し、各項目の下に説明行は置かない。推論の強さはスキャン深度に従うので、設定画面では選ばせない。
 - ダイアログ外またはヘッダー右端の `esc` のクリックで閉じ、項目のクリックやホイールでも操作できる。
 - 変更は次の調査か検証から効き、動いているものは始めたときの設定で続ける。
 - 画面と報告書の文は `src/i18n/keys.ts` に英語の文をキーとして置き、未登録の文は型の検査で見つける。

@@ -329,13 +329,13 @@ test("plastic.config.json の roles 設定を読み込める", () => {
         provider: "deepseek",
         model: "deepseek-flash",
         roles: {
-          mapper: { model: "deepseek-flash", effort: "low" },
-          chief: { model: "deepseek-flash", effort: "low" },
+          mapper: { model: "deepseek-flash" },
+          chief: { model: "deepseek-flash" },
         },
       }),
     );
     const cfg = loadConfig({}, dir);
-    assert.equal(cfg.roles?.mapper?.effort, "low");
+    assert.equal(cfg.roles?.mapper?.model, "deepseek-flash");
     assert.equal(cfg.roles?.chief?.model, "deepseek-flash");
   } finally {
     rmSync(dir, { recursive: true, force: true });
