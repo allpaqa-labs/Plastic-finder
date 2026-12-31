@@ -144,10 +144,12 @@ Reasoning effort is not a config key. A config file that still contains `effort`
 
 | Intensity | DeepSeek | OpenAI | Anthropic | Gemini Neon / Hydrogen | Gemini Carbon / 3.8 Flash |
 |---|---|---|---|---|---|
-| `light` | `low` | `low` | `low` | `low` | `low` |
+| `light` | `high` | `medium` | `medium` | `medium` | `medium` |
 | `normal` | `high` | `high` | `high` | `high` | `medium` |
 | `high` | `high` | `high` | `high` | `high` | `high` |
 | `deep` | `max` | `max` | `max` | `xhigh` | `high` |
+
+No request sends `low`. DeepSeek has no distinct `medium`, so `light`, `normal`, and chief `high` all send `high`. On Gemini Carbon and 3.8 Flash, `light` and `normal` both send `medium`, and `deep` sends `high`.
 
 - DeepSeek documents `low` / `high` / `max`. `medium` is mapped to `high` by the API. DeepSeek recommends `high` for daily agent work and `max` for complex tasks. [Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/), [changelog](https://api-docs.deepseek.com/updates/).
 - OpenAI built-in models accept `low`, `high`, and `max` on the Responses API used by Plastic Finder. Chat Completions may reject `max`. [Reasoning](https://developers.openai.com/api/docs/guides/reasoning), [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
@@ -163,7 +165,7 @@ Reasoning effort is not a config key. A config file that still contains `effort`
 | Standard and deep worker ceiling | `deep` |
 | Verifier retry, or a critical/high claim | `deep` from the start of that attempt |
 | After 3 turns with no new coverage or candidates | one level up, once |
-| After a truncated response | `light` |
+| After a truncated response | `light` (`medium`, or DeepSeek `high`) |
 
 Quick workers navigate at `light` and judge at `normal`. Standard is the same, and may escalate to `deep`. Deep workers navigate at `normal` and judge at `deep`. A `riskWeight` below 4 lowers the level by one; 7 or higher raises it by one, within the mode ceiling.
 

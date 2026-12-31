@@ -139,11 +139,11 @@ test("Anthropic: Messages API で思考・ツール呼び出し・キャッシ�
 
 test("各プロバイダーは抽象的な intensity を、そのモデルが受け付ける値へ写す", async (t) => {
   const cases: Array<{ provider: ProviderKind; model: string; read: (body: any) => unknown; expect: Record<string, string> }> = [
-    { provider: "deepseek", model: "deepseek-flash", read: (body) => body.reasoning_effort, expect: { light: "low", normal: "high", high: "high", deep: "max" } },
-    { provider: "openai", model: "gpt-6.3-astra", read: (body) => body.reasoning?.effort, expect: { light: "low", normal: "high", high: "high", deep: "max" } },
-    { provider: "anthropic", model: "claude-sonnet-5-6", read: (body) => body.output_config?.effort, expect: { light: "low", normal: "high", high: "high", deep: "max" } },
-    { provider: "google", model: "gemini-4-neon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { light: "low", normal: "high", high: "high", deep: "xhigh" } },
-    { provider: "google", model: "gemini-4-carbon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { light: "low", normal: "medium", high: "high", deep: "high" } },
+    { provider: "deepseek", model: "deepseek-flash", read: (body) => body.reasoning_effort, expect: { light: "high", normal: "high", high: "high", deep: "max" } },
+    { provider: "openai", model: "gpt-6.3-astra", read: (body) => body.reasoning?.effort, expect: { light: "medium", normal: "high", high: "high", deep: "max" } },
+    { provider: "anthropic", model: "claude-sonnet-5-6", read: (body) => body.output_config?.effort, expect: { light: "medium", normal: "high", high: "high", deep: "max" } },
+    { provider: "google", model: "gemini-4-neon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { light: "medium", normal: "high", high: "high", deep: "xhigh" } },
+    { provider: "google", model: "gemini-4-carbon", read: (body) => body.generationConfig?.thinkingConfig?.thinkingLevel, expect: { light: "medium", normal: "medium", high: "high", deep: "high" } },
   ];
   for (const c of cases) {
     for (const intensity of ["light", "normal", "high", "deep"] as const) {
@@ -159,7 +159,9 @@ test("各プロバイダーは抽象的な intensity を、そのモデルが受
               : JSON.stringify({ model: c.model, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
       });
       await client.complete(req({ intensity, tools: [] }));
-      assert.equal(String(c.read(seen)).toLowerCase(), c.expect[intensity], `${c.provider} ${c.model} ${intensity}`);
+      const sent = String(c.read(seen)).toLowerCase();
+      assert.equal(sent, c.expect[intensity], `${c.provider} ${c.model} ${intensity}`);
+      assert.notEqual(sent, "low", `${c.provider} ${c.model} ${intensity}`);
     }
   }
 });

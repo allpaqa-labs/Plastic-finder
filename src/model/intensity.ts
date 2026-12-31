@@ -26,10 +26,11 @@ export const INTENSITIES: readonly Intensity[] = ["light", "normal", "high", "de
  * https://ai.google.dev/gemini-api/docs/thinking
  */
 export const VENDOR_INTENSITY = {
-  deepseek: { light: "low", normal: "high", high: "high", deep: "max" },
-  openai: { light: "low", normal: "high", high: "high", deep: "max" },
-  anthropic: { light: "low", normal: "high", high: "high", deep: "max" },
-  google: { light: "low", normal: "high", high: "high", deep: "xhigh" },
+  // DeepSeek has no distinct medium: the API maps medium to high.
+  deepseek: { light: "high", normal: "high", high: "high", deep: "max" },
+  openai: { light: "medium", normal: "high", high: "high", deep: "max" },
+  anthropic: { light: "medium", normal: "high", high: "high", deep: "max" },
+  google: { light: "medium", normal: "high", high: "high", deep: "xhigh" },
 } as const;
 
 /** Gemini models whose documented top thinking level is high, not xhigh. */
@@ -42,9 +43,9 @@ export function vendorValue(
   provider: Exclude<ProviderKind, "openai-compatible">,
   model: string,
   intensity: Intensity,
-): "low" | "medium" | "high" | "xhigh" | "max" {
+): "medium" | "high" | "xhigh" | "max" {
   if (provider !== "google") return VENDOR_INTENSITY[provider][intensity];
-  if (intensity === "light") return "low";
+  if (intensity === "light") return "medium";
   if (intensity === "high") return "high";
   const id = model.toLowerCase();
   if (GOOGLE_XHIGH_TOP.has(id)) return intensity === "deep" ? "xhigh" : "high";
