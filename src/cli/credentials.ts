@@ -3,12 +3,12 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { t } from "../i18n/index.ts";
-import { PROVIDERS, type ProviderKind } from "../model/ai-sdk.ts";
+import { PROVIDERS, type Prices, type ProviderKind } from "../model/ai-sdk.ts";
 import { oneLine } from "../report/text.ts";
 import type { ModelMenu } from "../ui/ask.ts";
 import type { Opening } from "../ui/index.ts";
 import type { ProviderChoice, ProviderSettings } from "../ui/setup.ts";
-import { builtInDefaults, choose, credentialLookup, type Connection, type Defaults, MissingKeyError, parseBaseUrl, parsePrices, resolveConnection, withOfficialUrl } from "./connection.ts";
+import { builtInDefaults, choose, credentialLookup, type Connection, type Defaults, formatPrices, MissingKeyError, parseBaseUrl, parsePrices, resolveConnection, withOfficialUrl, xdgDataDir } from "./connection.ts";
 import { type CliContext, message, replaceFile, UsageError } from "./context.ts";
 
 /** Selected destination. "config" references plastic.config.json (without copying it); other variants use built-in defaults. */
@@ -17,7 +17,7 @@ export type Provider =
   | "config"
   | BuiltInProvider
   | { provider: BuiltInProvider; model: string }
-  | { baseUrl: string; model: string; prices: string };
+  | { baseUrl: string; model: string; prices: Prices };
 
 /** Minimum length required so keys can be redacted from output without masking normal text. */
 const MIN_KEY = 8;
@@ -60,7 +60,7 @@ const ENV_KEYS: Readonly<Record<Exclude<ProviderKind, "openai-compatible">, read
   deepseek: ["DEEPSEEK_API_KEY"],
   openai: ["OPENAI_API_KEY"],
   anthropic: ["ANTHROPIC_API_KEY"],
-  google: ["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"],
+  google: ["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"],
 };
 
 const savedSchema = z.object({
@@ -68,7 +68,11 @@ const savedSchema = z.object({
     .union([
       z.enum(["config", ...BUILT_IN_PROVIDERS]),
       z.object({ provider: z.enum(BUILT_IN_PROVIDERS), model: z.string().min(1) }),
-      z.object({ baseUrl: z.string().refine(passes(parseBaseUrl)), model: z.string().min(1), prices: z.string().refine(passes(parsePrices)) }),
+      z.object({
+        baseUrl: z.string().refine(passes(parseBaseUrl)),
+        model: z.string().min(1),
+        prices: z.strictObject({ cacheHit: z.number().positive(), cacheMiss: z.number().positive(), output: z.number().positive() }),
+      }),
     ])
     .optional(),
   /** API keys keyed by origin URL. */
@@ -94,14 +98,14 @@ export class Credentials {
   /** All keys seen in this process. Never removed, because in-flight jobs may still hold older keys. */
   readonly #secrets = new Set<string>();
 
-  constructor(home: string, env: Record<string, string | undefined>) {
-    this.path = join(home, "credentials.json");
+  constructor(env: Record<string, string | undefined>, dataDir = xdgDataDir(env)) {
+    this.path = join(dataDir, "credentials.json");
     this.#env = env;
-    for (const name of ["DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"]) {
+    for (const name of ["DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE_API_KEY"]) {
       const value = env[name]?.trim() ?? "";
       if (value) this.#secrets.add(value);
     }
-    // Always load saved credentials. An env key overrides only the destination it belongs to.
+    // Saved keys win over environment variables, matching OpenCode.
     this.#saved = this.#load();
   }
 
@@ -144,20 +148,22 @@ export class Credentials {
   #resolve({ origin, hostname }: URL, lookup: KeyLookup): { key: string; env: string } {
     const host = hostname.toLowerCase();
     const hostProvider = HOST_PROVIDER[host];
+    const saved = this.#saved.keys[origin];
+    if (saved) return { key: saved, env: "" };
     if (hostProvider) {
       const env = this.#envValue(ENV_KEYS[hostProvider]);
       if (env) return { key: env.value, env: env.name };
-      return { key: this.#saved.keys[origin] ?? "", env: "" };
+      return { key: "", env: "" };
     }
     const provider = lookup.provider;
     if (provider === "deepseek" || provider === "openai" || provider === "anthropic" || provider === "google") {
       const env = this.#envValue(ENV_KEYS[provider]);
       if (env) return { key: env.value, env: env.name };
-      return { key: this.#saved.keys[origin] ?? "", env: "" };
+      return { key: "", env: "" };
     }
     const env = this.#envValue(lookup.envNames ?? []);
     if (env) return { key: env.value, env: env.name };
-    return { key: this.#saved.keys[origin] ?? "", env: "" };
+    return { key: "", env: "" };
   }
 
   /** Preserves the current provider when `provider` is omitted, and preserves existing keys when `key` is empty. */
@@ -242,7 +248,7 @@ export function providerSettings(context: CliContext): ProviderSettings {
       return {
         now, fixed, choices,
         current: own ? choices.length : Math.max(0, choices.findIndex(matches)),
-        server: own ? [own.baseUrl, own.model, own.prices] : ["", "", ""],
+        server: own ? [own.baseUrl, own.model, formatPrices(own.prices)] : ["", "", ""],
         env: credentials.envNameFor(parseBaseUrl(baseUrl), credentialLookup(parseBaseUrl(baseUrl), activeProvider, base)),
         unsaved: credentials.unsaved !== "",
         path: credentials.path,
@@ -264,7 +270,7 @@ export function providerSettings(context: CliContext): ProviderSettings {
           return { field, error: message(error) };
         }
       }
-      return choice({ baseUrl, model, prices }, t("Other"), { baseUrl, model });
+      return choice({ baseUrl, model, prices: parsePrices(prices, t("Prices")) }, t("Other"), { baseUrl, model });
     },
     checkKey: keyProblem,
     save({ provider, origin }, key) {
@@ -312,7 +318,7 @@ export function availableModels(context: CliContext): ModelMenu | undefined {
     options: meta.models.map((preset) => ({
       id: preset.id,
       label: preset.label,
-      detail: preset.prices ? `${preset.id} ($${preset.prices.split(",")[1]}/$${preset.prices.split(",")[2]} per 1M)` : preset.id,
+      detail: preset.prices ? `${preset.id} ($${preset.prices.cacheMiss}/$${preset.prices.output} per 1M)` : preset.id,
     })),
   };
 }

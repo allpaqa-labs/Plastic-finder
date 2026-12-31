@@ -57,10 +57,12 @@ function cli(ws: Ws, args: string[], options: { detached?: boolean; timeoutMs?: 
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       PATH: process.env.PATH,
-      HOME: process.env.HOME,
+      HOME: ws.base,
       TMPDIR: ws.temp,
       DEEPSEEK_API_KEY: KEY,
       PLASTIC_HOME: ws.home,
+      XDG_DATA_HOME: join(ws.base, "xdg-data"),
+      XDG_CONFIG_HOME: join(ws.base, "xdg-config"),
       MSB_HOME: join(root, ".msb"),
     },
   });
@@ -87,7 +89,8 @@ function cli(ws: Ws, args: string[], options: { detached?: boolean; timeoutMs?: 
 }
 const scanArgs = (ws: Ws, url: string) => {
   mkdirSync(ws.home, { recursive: true });
-  writeFileSync(join(ws.home, "credentials.json"), JSON.stringify({ keys: { [new URL(url).origin]: KEY } }));
+  mkdirSync(join(ws.base, "xdg-data", "plastic-finder"), { recursive: true });
+  writeFileSync(join(ws.base, "xdg-data", "plastic-finder", "credentials.json"), JSON.stringify({ keys: { [new URL(url).origin]: KEY } }));
   return ["scan", ws.target, "--yes", "--base-url", url, "--parallel", "2"];
 };
 

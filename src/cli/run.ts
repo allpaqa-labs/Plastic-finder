@@ -38,7 +38,7 @@ export interface CliDeps {
   stdin: NodeJS.ReadableStream & { isTTY?: boolean };
   stdout: NodeJS.WritableStream & { isTTY?: boolean };
   stderr: NodeJS.WritableStream;
-  createModel: (options: { provider?: ProviderKind; apiKey: string; model?: string; baseUrl?: string; prices?: Prices; effort?: Effort; contextTokens?: number; stream?: boolean }) => ModelClient;
+  createModel: (options: { provider?: ProviderKind; apiKey: string; model?: string; baseUrl?: string; prices?: Prices; effort?: Effort; contextTokens?: number; stream?: boolean; headers?: Record<string, string> }) => ModelClient;
   /** Loaded lazily only when starting a scan or verification (brings in VM dependencies). */
   loadScanParts: () => Promise<ScanParts>;
   /** Opens the TUI. Starts on the run list when `opening` is omitted. */
@@ -73,7 +73,7 @@ function checkAllowedOptions(command: string, values: Record<string, unknown>) {
 
 export async function run(argv: readonly string[], deps: CliDeps): Promise<number> {
   const home = resolve(deps.cwd, deps.env.PLASTIC_HOME || join(deps.projectRoot, "runs"));
-  const credentials = new Credentials(home, deps.env);
+  const credentials = new Credentials(deps.env);
   // Never leak API keys into any output, including provider error messages.
   const { redact } = credentials;
   const say = (text: string) => void deps.stdout.write(`${redact(text)}\n`);

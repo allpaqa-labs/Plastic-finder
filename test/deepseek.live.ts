@@ -18,7 +18,7 @@ test("ツールを使う短いやり取りが完了する", { skip: !process.env
     input: z.object({ name: z.string() }),
     execute: ({ name }) => `${name} の合言葉は「青い鯨 4827」です。`,
   });
-  const { prices, ...config } = loadConfig(fileURLToPath(new URL("..", import.meta.url)));
+  const { prices, ...config } = loadConfig(process.env, fileURLToPath(new URL("..", import.meta.url)));
   console.log(`接続先: ${config.baseUrl ?? "https://api.deepseek.com"} / モデル: ${config.model ?? "deepseek-flash"}`);
   const model = new DeepSeekClient({
     ...config,
