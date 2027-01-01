@@ -3,7 +3,8 @@ import { DEFAULT_SCAN_MODE, normalizeScanMode } from "../agents/mode.ts";
 import type { UserSettings } from "../cli/settings.ts";
 import type { ScanEvent, ScanJob, ScanMode, ScanReport, TriageStatus, VerifyEvent, VerifyJob } from "../contracts.ts";
 import { type Lang, many, t } from "../i18n/index.ts";
-import { answer, type Ask, askBudget, askConsent, askDepth, askModel, type AskStep, type ModelMenu, type Plan, previousStep } from "./ask.ts";
+import { answer, type Ask, askBudget, askConsent, askDepth, askEffort, askModel, type AskStep, type ModelMenu, type Plan, previousStep } from "./ask.ts";
+import { DEFAULT_WORKER_EFFORT, normalizeWorkerEffort } from "../model/intensity.ts";
 import { COMMANDS, completeArgument, completeFromMenu, executeCommand, matching, named, NEEDS_ARG } from "./commands.ts";
 import { editLine, insertLine } from "./input.ts";
 import { advance, assign, beginResume, beginScan, beginVerify, isWaiting, type Live, type LiveEvent, outcome, progress, runningAgents } from "./live.ts";
@@ -201,16 +202,17 @@ function startChoosing(s: State, plan: Plan): State {
   const hasModels = Boolean(models && models.options.length > 0);
   const hasDepth = plan.kind === "scan";
   const currentMode = hasDepth ? normalizeScanMode(s.source.settings?.().scanMode, DEFAULT_SCAN_MODE) : undefined;
+  const currentEffort = hasDepth ? normalizeWorkerEffort(s.source.settings?.().workerEffort, DEFAULT_WORKER_EFFORT) : undefined;
   const steps: AskStep[] = [
     ...(hasModels ? (["model"] as const) : []),
-    ...(hasDepth ? (["depth"] as const) : []),
+    ...(hasDepth ? (["depth", "effort"] as const) : []),
     "budget",
     ...(needsConsent(s) ? (["consent"] as const) : []),
   ];
   const choosing = hasModels
-    ? askModel(plan, models!, steps, currentMode)
+    ? askModel(plan, models!, steps, currentMode, currentEffort)
     : hasDepth
-      ? askDepth(plan, currentMode!, steps)
+      ? askDepth(plan, currentMode!, steps, undefined, currentEffort)
       : askBudget(plan, steps);
   return { ...s, choosing };
 }
@@ -395,7 +397,7 @@ export function begin(s: State, plan: Plan, budgetUsd: number, agreed = "", mode
     try {
       if (s.source.provider?.needed()) return openSetup(s, { next: { plan, budgetUsd, ...(chosenMode && { mode: chosenMode }) } });
       const consent = s.source.consent();
-      if (consent) return { ...s, choosing: askConsent(plan, budgetUsd, consent, s.choosing?.steps, { mode: chosenMode, models: s.choosing?.models }) };
+      if (consent) return { ...s, choosing: askConsent(plan, budgetUsd, consent, s.choosing?.steps, { mode: chosenMode, effort: s.choosing?.effort, models: s.choosing?.models }) };
     } catch (error) {
       return { ...s, choosing: undefined, notice: [t("The {0} could not start", jobName(plan)), reason(error)] };
     }
@@ -748,7 +750,7 @@ export function press(before: State, key: string): State | undefined {
   if (decided) return { ...s, live: decided };
   if (s.choosing) {
     if (isTooSmall(s)) return s;
-    const { plan, budgetUsd, consent, steps, models, mode } = s.choosing;
+    const { plan, budgetUsd, consent, steps, models, mode, effort } = s.choosing;
     const next = answer(s.choosing, key);
     if (typeof next === "object") {
       if ("step" in next) return { ...s, choosing: next };
@@ -757,22 +759,32 @@ export function press(before: State, key: string): State | undefined {
         const refreshed = s.source.models?.() ?? models;
         if (steps.includes("depth")) {
           const currentMode = mode ?? normalizeScanMode(s.source.settings?.().scanMode, DEFAULT_SCAN_MODE);
-          return { ...s, choosing: askDepth(plan, currentMode, steps, refreshed) };
+          return { ...s, choosing: askDepth(plan, currentMode, steps, refreshed, effort) };
         }
-        return { ...s, choosing: askBudget(plan, steps, { mode, models: refreshed }) };
+        return { ...s, choosing: askBudget(plan, steps, { mode, effort, models: refreshed }) };
+      }
+      if ("effort" in next) {
+        const cur = s.source.settings?.();
+        if (cur && cur.workerEffort !== next.effort) s.source.setSettings?.({ ...cur, workerEffort: next.effort });
+        return { ...s, choosing: askBudget(plan, steps, { mode, effort: next.effort, models }) };
       }
       const cur = s.source.settings?.();
       if (cur && cur.scanMode !== next.mode) s.source.setSettings?.({ ...cur, scanMode: next.mode });
-      return { ...s, choosing: askBudget(plan, steps, { mode: next.mode, models }) };
+      const currentEffort = effort ?? normalizeWorkerEffort(s.source.settings?.().workerEffort, DEFAULT_WORKER_EFFORT);
+      return { ...s, choosing: askEffort(plan, currentEffort, steps, { mode: next.mode, models }) };
     }
     if (next === "back") {
       const prev = previousStep(s.choosing);
-      if (prev === "model" && models) return { ...s, choosing: askModel(plan, models, steps, mode) };
+      if (prev === "model" && models) return { ...s, choosing: askModel(plan, models, steps, mode, effort) };
       if (prev === "depth") {
         const currentMode = mode ?? normalizeScanMode(s.source.settings?.().scanMode, DEFAULT_SCAN_MODE);
-        return { ...s, choosing: askDepth(plan, currentMode, steps, models) };
+        return { ...s, choosing: askDepth(plan, currentMode, steps, models, effort) };
       }
-      if (prev === "budget") return { ...s, choosing: askBudget(plan, steps, { mode, models }) };
+      if (prev === "effort") {
+        const currentEffort = effort ?? normalizeWorkerEffort(s.source.settings?.().workerEffort, DEFAULT_WORKER_EFFORT);
+        return { ...s, choosing: askEffort(plan, currentEffort, steps, { mode, models }) };
+      }
+      if (prev === "budget") return { ...s, choosing: askBudget(plan, steps, { mode, effort, models }) };
       return s;
     }
     return next === "cancel"

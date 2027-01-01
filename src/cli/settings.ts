@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_SCAN_MODE, normalizeScanMode } from "../agents/mode.ts";
 import type { ScanMode } from "../contracts.ts";
+import { DEFAULT_WORKER_EFFORT, normalizeWorkerEffort, type WorkerEffort } from "../model/intensity.ts";
 
 export interface UserSettings {
   /** Allow internet access from sandbox (prepare / runner) VMs. Default: false. */
@@ -17,6 +18,8 @@ export interface UserSettings {
   shortcutHints: boolean;
   /** Scan depth (quick / standard / deep). Default: standard. */
   scanMode: ScanMode;
+  /** Worker effort (auto / medium / high / max). Default: auto. */
+  workerEffort: WorkerEffort;
 }
 
 export const SCROLL_SPEED = { min: 1, max: 10, step: 1, default: 3 } as const;
@@ -28,6 +31,7 @@ export const DEFAULT_SETTINGS: Readonly<UserSettings> = {
   scrollSpeed: SCROLL_SPEED.default,
   shortcutHints: true,
   scanMode: DEFAULT_SCAN_MODE,
+  workerEffort: DEFAULT_WORKER_EFFORT,
 };
 const settingsFile = (home: string) => join(home, "settings.json");
 
@@ -36,6 +40,10 @@ const cleanScanMode = (value: unknown): ScanMode => {
   if (value === undefined) return DEFAULT_SCAN_MODE;
   const mode = normalizeScanMode(value);
   return mode;
+};
+const cleanWorkerEffort = (value: unknown): WorkerEffort => {
+  if (value === undefined) return DEFAULT_WORKER_EFFORT;
+  return normalizeWorkerEffort(value);
 };
 const cleanScrollSpeed = (value: unknown): number => {
   if (typeof value !== "number" || !Number.isFinite(value)) return SCROLL_SPEED.default;
@@ -53,6 +61,7 @@ export const cleanSettings = (value: Partial<Record<keyof UserSettings, unknown>
     scrollSpeed: cleanScrollSpeed(own("scrollSpeed")),
     shortcutHints: cleanBool(own("shortcutHints"), DEFAULT_SETTINGS.shortcutHints),
     scanMode: cleanScanMode(own("scanMode")),
+    workerEffort: cleanWorkerEffort(own("workerEffort")),
   };
 };
 

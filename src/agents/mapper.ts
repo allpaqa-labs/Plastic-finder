@@ -3,6 +3,8 @@ import { agentFinish, type ChildSpec } from "../engine/coordinator.ts";
 import { overviewTools, overviewSection } from "./common.ts";
 import type { ScanState } from "./state.ts";
 import { languageRule, UNTRUSTED_RULE } from "./text.ts";
+import { ReadLog } from "./coverage.ts";
+import { resolveWorkerEffort, type Intensity } from "../model/intensity.ts";
 import { workspaceTools } from "./workspace.ts";
 
 const system = () => `あなたは mapper。バグ調査の前に、担当領域の構成を調べて chief に報告する。読み取りだけを行い、バグ探しはしない。
@@ -19,15 +21,16 @@ ${languageRule()}
 ${UNTRUSTED_RULE}`;
 
 /** Read-only scouting agent that maps an area before planning; shares overviewTools so findings aren't mixed with bug claims. */
-export function mapperSpec(state: ScanState, input: { area: string; question: string }, budget: Budget): ChildSpec {
+export function mapperSpec(state: ScanState, input: { area: string; question: string; effort?: Intensity }, budget: Budget): ChildSpec {
+  const delivered = new ReadLog();
   return {
     role: "mapper",
     subject: input.area,
     system: system(),
     task: `# 担当領域\n${input.area}\n\n# 知りたいこと\n${input.question}\n\n${overviewSection(state)}`,
-    tools: [...workspaceTools(state.deps.project, state.files, []), ...overviewTools(state), agentFinish],
+    tools: [...workspaceTools(state.deps.project, state.files, [], delivered), ...overviewTools(state), agentFinish],
     budget,
-    effort: "low",
+    intensity: resolveWorkerEffort(state.workerEffort, input.effort),
     maxTokens: 12_000,
     maxTurns: 30,
   };

@@ -23,6 +23,7 @@ import { ToolFailure } from "../engine/tools.ts";
 import type { ModelClient } from "../model/types.ts";
 import { type CoverageCheck, checkCoverage, ReadLog, type SerializedReadLog } from "./coverage.ts";
 import { DEFAULT_SCAN_MODE, normalizeScanMode, SCAN_MODES, type ScanModeProfile } from "./mode.ts";
+import { DEFAULT_WORKER_EFFORT, type Intensity, normalizeWorkerEffort, type WorkerEffort } from "../model/intensity.ts";
 import { many, maybe, rt, t } from "../i18n/index.ts";
 import { cannotRunCandidate } from "../languages/index.ts";
 import { oneLine } from "../report/text.ts";
@@ -108,6 +109,8 @@ export interface UnitState extends UnitResult {
   received: ReadLog;
   /** How the previous hunter attempt stopped. */
   stopped?: { status: AgentStatus; report: string };
+  /** Effort this hunter keeps for the current task. */
+  effort?: Intensity;
 }
 
 /** A submission that has been executed by the judge. */
@@ -118,6 +121,8 @@ interface Judged {
 
 export interface CandidateState {
   candidate: Candidate;
+  /** Effort this verifier keeps for the current task. */
+  effort?: Intensity;
   /** Number of attempts that actually started executing. */
   attempts: number;
   outOfBudget?: boolean;
@@ -198,6 +203,8 @@ export interface VerifierHost {
   readonly files: ProjectFiles;
   readonly overview: string;
   readonly mode?: ScanMode;
+  /** Worker effort for this scan or verification pass. */
+  readonly workerEffort: WorkerEffort;
   track<T>(work: Promise<T>): Promise<T>;
   /** Marks execution start; throws if the candidate cannot start (e.g. withdrawn while queued). */
   beginVerify(c: CandidateState): void;
@@ -218,6 +225,8 @@ export interface StateDeps {
   progress: (message: string) => void;
   /** Scan depth mode (defaults to `standard`). */
   mode?: ScanMode;
+  /** Worker effort chosen at scan start. Defaults to auto. */
+  workerEffort?: WorkerEffort;
   /** Invoked whenever progress state (plan, units, candidates, read coverage) changes. */
   changed?: () => void;
 }
@@ -251,6 +260,7 @@ export interface SavedUnitProgress {
 export class ScanState implements VerifierHost {
   readonly deps: StateDeps;
   readonly mode: ScanMode;
+  readonly workerEffort: WorkerEffort;
   readonly modeProfile: ScanModeProfile;
   readonly maxAttempts: number;
   readonly files: ProjectFiles;
@@ -288,6 +298,7 @@ export class ScanState implements VerifierHost {
   constructor(deps: StateDeps) {
     this.deps = deps;
     this.mode = normalizeScanMode(deps.mode, DEFAULT_SCAN_MODE);
+    this.workerEffort = normalizeWorkerEffort(deps.workerEffort, DEFAULT_WORKER_EFFORT);
     this.modeProfile = SCAN_MODES[this.mode];
     this.maxAttempts = this.modeProfile.maxAttempts;
     this.reads = new ReadLog(deps.changed);

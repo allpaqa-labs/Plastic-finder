@@ -35,7 +35,10 @@ Options for scan and verify (--out is for scan only; --id and --severity are for
   --prices cacheHit=N,cacheMiss=N,output=N
                         Price per million tokens in dollars.
   --allow-internet      Allow sandbox VMs to access the internet for this run
-  --mode LEVEL          Scan depth: quick, standard (default), or deep
+  --mode LEVEL          Scan depth: quick, standard (default), or deep.
+  --effort LEVEL        Worker reasoning: auto (default), medium, high, or max.
+                        Scan uses the saved default when omitted. Resume and
+                        verify reuse the run's choice unless this flag is set.
 
 Options for report, runs:
   --plain               Print text instead of opening the viewer (automatic when not in a terminal)
@@ -45,7 +48,8 @@ Config file:
   User config: $XDG_CONFIG_HOME/plastic-finder/plastic.config.json (default ~/.config/plastic-finder/).
   Project config: plastic.config.json or plastic.config.jsonc, walking up from the current folder
   and from a local scan target. Project config overrides user config. JSONC comments are allowed.
-  Keys: provider, baseUrl, model, prices, effort, contextTokens, stream, env, apiKey, headers.
+  Keys: provider, baseUrl, model, prices, contextTokens, stream, env, apiKey, headers.
+  Worker effort is chosen with --effort or the start screen, not by config.
   A literal API key cannot be written there. apiKey may be "{env:VAR}" only.
   model may be provider/model. prices is { "cacheHit", "cacheMiss", "output" }.
   provider openai-compatible requires baseUrl.

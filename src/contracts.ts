@@ -259,6 +259,8 @@ export interface Verification {
   settled: string[];
   /** Number of files whose contents changed since the original scan. */
   changedFiles: number;
+  /** Per-intensity model usage for this verification pass. Absent in older records. */
+  effort?: ScanReport["effort"];
 }
 
 /** Line-reading coverage for a file (inclusive ranges), derived from tool execution records. */
@@ -311,6 +313,10 @@ export interface ScanReport {
   language?: Lang;
   /** Scan depth (quick / standard / deep). */
   mode?: ScanMode;
+  /** Worker effort chosen for this scan. Absent in older records. */
+  workerEffort?: "auto" | "medium" | "high" | "max";
+  /** Per-intensity model usage, for comparing effort policies. Absent in older records. */
+  effort?: Partial<Record<"medium" | "high" | "max", { calls: number; outputTokens: number; costUsd: number }>>;
 }
 
 // ───── Post-scan verification (src/verify-run.ts) ─────

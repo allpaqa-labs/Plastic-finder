@@ -201,12 +201,12 @@ test("設定はグローバルよりプロジェクトが優先され、JSONC �
   withDir((dir) => {
     const configHome = join(dir, "xdg-config");
     mkdirSync(join(configHome, "plastic-finder"), { recursive: true });
-    writeFileSync(join(configHome, "plastic-finder", "plastic.config.json"), JSON.stringify({ model: "deepseek/deepseek-flash", effort: "low" }));
+    writeFileSync(join(configHome, "plastic-finder", "plastic.config.json"), JSON.stringify({ model: "deepseek/deepseek-flash", stream: false }));
     mkdirSync(join(dir, "repo", "pkg"), { recursive: true });
     writeFileSync(join(dir, "repo", "plastic.config.jsonc"), '{\n  // project override\n  "model": "openai/gpt-6.2-sol",\n  "prices": { "cacheHit": 0.1, "cacheMiss": 2, "output": 10 },\n}\n');
     const merged = loadConfig({ HOME: dir, XDG_CONFIG_HOME: configHome }, join(dir, "repo", "pkg"));
     assert.equal(merged.model, "openai/gpt-6.2-sol");
-    assert.equal(merged.effort, "low");
+    assert.equal(merged.stream, false);
     assert.deepEqual(merged.prices, { cacheHit: 0.1, cacheMiss: 2, output: 10 });
     const conn = resolveConnection(makeContext(join(dir, "repo", "pkg"), { OPENAI_API_KEY: OPENAI, HOME: dir, XDG_CONFIG_HOME: configHome, XDG_DATA_HOME: dir }));
     assert.equal(conn.model.provider, "openai");
@@ -227,6 +227,15 @@ test("末尾のスラッシュだけが違う base URL は同じ接続先とし�
     const conn = resolveConnection(makeContext(dir, { ACME_API_KEY: COMPAT }, { "base-url": "https://router.example/v1" }));
     assert.equal(conn.model.apiKey, COMPAT);
     assert.equal(conn.model.baseUrl, "https://router.example/v1");
+  });
+});
+
+test("effort は設定キーとして受け付けず、読み込みエラーにする", () => {
+  withDir((dir) => {
+    writeFileSync(join(dir, "plastic.config.json"), JSON.stringify({ model: "deepseek-flash", effort: "high" }));
+    assert.throws(() => loadConfig({ HOME: dir, XDG_CONFIG_HOME: join(dir, "xdg") }, dir), (error: unknown) => error instanceof UsageError && /effort/.test(error.message));
+    writeFileSync(join(dir, "plastic.config.json"), JSON.stringify({ roles: { hunter: { model: "deepseek-flash", effort: "low" } } }));
+    assert.throws(() => loadConfig({ HOME: dir, XDG_CONFIG_HOME: join(dir, "xdg") }, dir), (error: unknown) => error instanceof UsageError && /effort/.test(error.message));
   });
 });
 

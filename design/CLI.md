@@ -86,7 +86,14 @@
 - 過去の調査は8件まで見せ、残りは `↑↓` で送る。行には、確定、未検証、費用、状態を出す。状態は、ほかのプロセスで調査中なら `running`、強制終了などで止まったものは `interrupted`、普通に止めたものは `incomplete`、最後まで終えたものは空。`running` の行は2秒たつと読み直す(キーを押したときだけ描き直す)。
 - `running` の調査を開くと、途中の結果と、いつ時点のものかを出す。終わるまで `/verify` は断る。
 - 文を打つとフォルダの場所か、GitHubの公開リポジトリのURLになる。同じ名前のフォルダが実在すれば、そちらを優先する。URLは、上限と同意を尋ねた後に取得する。コマンドと一致しなければ、`/` で始まっていても場所として扱う。
-- モデル(必要な場合)、スキャン深度(`Quick` / `Standard` / `Deep`、選んだ値は次回の既定として保存)、費用の上限、(初めての送り先なら)コードを送ることへの同意、の順に尋ねる。同意は「Cancel」を選んだ状態で出し、続けて押したEnterで同意したことにしない。`Shift+Tab` で前の段に戻れる。
+- モデル(必要な場合)、スキャン深度(`Quick` / `Standard` / `Deep`、選んだ値は次回の既定として保存)、作業者の推論(`Auto` / `Medium` / `High` / `Max`、同じく保存)、費用の上限、(初めての送り先なら)コードを送ることへの同意、の順に尋ねる。同意は「Cancel」を選んだ状態で出し、続けて押したEnterで同意したことにしない。`Shift+Tab` で前の段に戻れる。
+- 作業者(mapper / hunter / verifier)の推論は、開始時に `auto` / `medium` / `high` / `max` から選ぶ。既定は `auto`。`--effort` でも指定できる。`plastic.config.json` の `effort` は受け付けず、残っている設定は読み込みエラーにする。プロジェクト設定に既定を置くと、開始時に見えないまま費用と精度が変わるため。直前の選択は開始画面と `/setting` が `settings.json` に覚える。スキャン深度は推論を決めない。OpenAI 互換のカスタム接続先には effort を送らない。
+- `auto` のとき、chief は派遣のたびに `effort` を `medium` / `high` / `max` で渡す。省略すると `high`。作業者はその作業のあいだ同じ強さを保つ。`medium` / `high` / `max` を選んだときは、すべての作業者がその強さを使う。
+- `resume` と `verify` は、その調査の選択を使う。`--effort` を付けたときだけ上書きする。あとの `verify` には chief がいないので、`auto` は `high` になる。
+- どのベンダーにも `low` は送らない。`medium` は OpenAI / Anthropic / Gemini で `medium`、DeepSeek では `high`（DeepSeek に独立した medium はなく、medium は high に写る）。`high` は文字どおりの `high`。`max` は `max`、なければ `xhigh`、それもなければ `high`。Carbon / 3.8 Flash と未知の Gemini では `max` が `high` になる（[Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/)、[Reasoning](https://developers.openai.com/api/docs/guides/reasoning)、[Effort](https://platform.claude.com/docs/en/build-with-claude/effort)、[Gemini thinking](https://ai.google.dev/gemini-api/docs/thinking)）。
+- chief はどのモードでも、計画・派遣・待機・まとめの全段階で文字どおりの `high`。
+- 応答が打ち切られたら一段下げる。`medium` より下にはしない。DeepSeek では medium も high を送る。
+- 選んだ `workerEffort` と、呼び出しごとの強度、出力トークン、費用は `report.json` に残す。比較は `node --disable-warning=ExperimentalWarning evals/effort.ts` に新旧の `report.json` を渡す。仕込んだバグの採点は `npm run eval:score`。
 - 調査を始められなければ、理由を出してこの画面に戻る。`/new` でいつでも戻れる(調査中と検証中を除く)。
 
 ## 接続先とAPIキーの設定
@@ -106,7 +113,7 @@
 
 ## 設定と言語
 - `/setting` は OpenCode CLI の `Dialog` (`dialogWidth: 60`、`DIALOG_INSET: 3`、`top = height / 4`) + `DialogSelect` として、暗く落とした現在の画面の上に表示する(`NO_COLOR` では罫線枠で囲む)。
-- 項目は、Sandbox (`Allow internet access in sandbox VMs`)、Appearance (`Animations`)、Input (`Mouse`、`Scroll speed`、`Shortcut hints`)、Scan (`Scan mode`: `Quick` / `Standard` / `Deep`、既定は `Standard`)、AI provider (`Provider and API key`)。選択中は OpenCode の `DialogSelectChoice` (`‹ Enabled ›` / `‹ on ›` / `‹ 3 ›` / `‹ Standard ›` / `↵`)で表示し、各項目の下に説明行は置かない。
+- 項目は、Sandbox (`Allow internet access in sandbox VMs`)、Appearance (`Animations`)、Input (`Mouse`、`Scroll speed`、`Shortcut hints`)、Scan (`Scan mode`: `Quick` / `Standard` / `Deep`、既定は `Standard`)、AI provider (`Provider and API key`)。選択中は OpenCode の `DialogSelectChoice` (`‹ Enabled ›` / `‹ on ›` / `‹ 3 ›` / `‹ Standard ›` / `↵`)で表示し、各項目の下に説明行は置かない。推論の強さはスキャン深度に従うので、設定画面では選ばせない。
 - ダイアログ外またはヘッダー右端の `esc` のクリックで閉じ、項目のクリックやホイールでも操作できる。
 - 変更は次の調査か検証から効き、動いているものは始めたときの設定で続ける。
 - 画面と報告書の文は `src/i18n/keys.ts` に英語の文をキーとして置き、未登録の文は型の検査で見つける。
@@ -131,7 +138,7 @@
 | `plastic rm <run-id>` | 過去の調査の記録と保存フォルダを削除する | あり |
 
 - `--plain`: 対話をせず文字だけで出す。端末でないときは自動でこちらになる。
-- 今ある `--budget`、`--parallel`、`--out`、`--yes`、`--mode` (`quick` | `standard` | `deep`)、`report --format`、終了コードは変えない。`verify` では `--id` / `--severity` による対象絞り込みも使える。`plastic scan` で `--mode` を指定しない場合は設定の既定値を使う。
+- 今ある `--budget`、`--parallel`、`--out`、`--yes`、`--mode` (`quick` | `standard` | `deep`)、`report --format`、終了コードは変えない。`verify` では `--id` / `--severity` による対象絞り込みも使える。`plastic scan` で `--mode` や `--effort` を指定しない場合は設定の既定値を使う。`resume` と `verify` で `--effort` を指定しない場合は、その調査の選択を使う。
 
 入力欄のコマンド: `/stop`(調査中だけ) `/filter` `/group` `/triage` `/copy [all|repro|path|md]` `/verify [this|<id>]` `/mouse` `/setting` `/runs` `/new` `/quit`。
 

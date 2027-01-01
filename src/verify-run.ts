@@ -14,6 +14,7 @@ import {
   verifyUsd,
 } from "./agents/state.ts";
 import { normalizeScanMode } from "./agents/mode.ts";
+import { DEFAULT_WORKER_EFFORT, normalizeWorkerEffort, resolveWorkerEffort, type WorkerEffort } from "./model/intensity.ts";
 import { verifierSpec } from "./agents/verifier.ts";
 import { VmWork } from "./agents/vm-work.ts";
 import { ProjectFiles } from "./agents/workspace.ts";
@@ -55,6 +56,8 @@ export interface VerifyOptions {
   maxParallel: number;
   /** Optional subset of candidate IDs to verify. */
   ids?: readonly string[] | undefined;
+  /** Overrides the scan's worker effort for this pass. */
+  workerEffort?: WorkerEffort | undefined;
   onEvent: (event: VerifyEvent) => void;
 }
 
@@ -122,7 +125,7 @@ export function startVerify(deps: VerifyDeps, options: VerifyOptions): VerifyJob
 
 async function verify(
   { openProject, judge, model, store }: VerifyDeps,
-  { runId, budgetUsd, maxParallel, onEvent }: VerifyOptions,
+  { runId, budgetUsd, maxParallel, onEvent, workerEffort: effortOverride }: VerifyOptions,
   original: ScanReport,
   findings: readonly Finding[],
   signal: AbortSignal,
@@ -134,6 +137,7 @@ async function verify(
   /** Results from this pass. Re-applied in full on each save so a transient write failure is recovered on the next save. */
   const results = new Map<string, Finding>();
   const models = new Set<string>();
+  const effort: NonNullable<ScanReport["effort"]> = {};
   const budget = new Budget(budgetUsd);
   let storeFailed = false;
   const watch = watchAgents(budget, {
@@ -142,7 +146,15 @@ async function verify(
   });
   const onEngineEvent = (event: EngineEvent) => {
     attempt(() => store.appendEvent(runId, event));
-    if (event.type === "model_replied") models.add(event.response.model);
+    if (event.type === "model_replied") {
+      models.add(event.response.model);
+      const row = effort[event.intensity] ?? { calls: 0, outputTokens: 0, costUsd: 0 };
+      effort[event.intensity] = {
+        calls: row.calls + 1,
+        outputTokens: row.outputTokens + event.response.usage.outputTokens,
+        costUsd: row.costUsd + event.response.costUsd,
+      };
+    }
     watch(event);
   };
 
@@ -165,7 +177,8 @@ async function verify(
         t(changedFiles === 1 ? "{0} has changed since the scan. Candidates are checked against the current code." : "{0} have changed since the scan. Candidates are checked against the current code.", many(changedFiles, "file")),
       );
     }
-    const state = new VerifyState({ project, judge }, original.overview, model, budget, normalizeScanMode(original.mode));
+    const workerEffort = normalizeWorkerEffort(effortOverride ?? original.workerEffort, DEFAULT_WORKER_EFFORT);
+    const state = new VerifyState({ project, judge }, original.overview, model, budget, normalizeScanMode(original.mode), workerEffort);
     for (const finding of findings) {
       const { file } = finding.candidate;
       const current = project.files.find((f) => f.path === file);
@@ -191,6 +204,7 @@ async function verify(
         models: [...models],
         settled: state.candidates.filter((c) => c.finding?.settled).map((c) => c.candidate.id),
         changedFiles,
+        effort,
       };
       save((latest) => ({ ...latest, verifications: [...(latest.verifications ?? []), verification] }));
     }
@@ -295,16 +309,18 @@ class VerifyState implements VerifierHost {
   readonly candidates: CandidateState[] = [];
   readonly overview: string;
   readonly mode: ScanMode;
+  readonly workerEffort: WorkerEffort;
   readonly #vmWork = new VmWork();
   readonly #budget: Budget;
   readonly #leastUsd: number;
   readonly #fullUsd: number;
 
-  constructor(deps: VerifierHost["deps"], overview: string, model: ModelClient, budget: Budget, mode: ScanMode) {
+  constructor(deps: VerifierHost["deps"], overview: string, model: ModelClient, budget: Budget, mode: ScanMode, workerEffort: WorkerEffort) {
     this.deps = deps;
     this.files = new ProjectFiles(deps.project.files);
     this.overview = overview;
     this.mode = mode;
+    this.workerEffort = workerEffort;
     this.#budget = budget;
     this.#leastUsd = minAgentUsd(model);
     this.#fullUsd = verifyUsd(model);
@@ -312,7 +328,14 @@ class VerifyState implements VerifierHost {
 
   add(finding: Finding, fileChanged: boolean) {
     const previous = savedAttempt(finding);
-    this.candidates.push({ ...newCandidate(finding.candidate, this.#leastUsd), fileChanged, submissions: previous?.submissions ?? 0, previous });
+    this.candidates.push({
+      ...newCandidate(finding.candidate, this.#leastUsd),
+      fileChanged,
+      submissions: previous?.submissions ?? 0,
+      previous,
+      // Later verification has no chief, so auto uses the default level.
+      effort: resolveWorkerEffort(this.workerEffort),
+    });
   }
 
   /** Next candidate to start. Try every candidate once before retrying inconclusive ones. */

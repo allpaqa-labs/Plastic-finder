@@ -469,7 +469,7 @@ test("途切れたら上限を上げ、思考を減らし、理由を伝えて�
   const spec = { id: "a", role: "hunter" as const, subject: "", budget: new Budget(1), system: "s", task: "t", tools: [agentFinish], maxTokens: 8_192, minTokens: 8_192 };
   const outcome = await runAgent(spec, { model: s }, never);
   assert.equal(outcome.status, "finished");
-  assert.deepEqual(s.requests.map((r) => [r.maxTokens, r.effort]), [[8_192, "high"], [16_384, "low"]]);
+  assert.deepEqual(s.requests.map((r) => [r.maxTokens, r.intensity]), [[8_192, "high"], [16_384, "medium"]]);
   assert.match(lastText(s.requests[1]!), /思考の分を含む/);
 });
 

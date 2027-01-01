@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import {
-  type Effort,
+  type Intensity,
   type Message,
   type ModelClient,
   ModelError,
@@ -8,13 +8,14 @@ import {
   type ToolCall,
 } from "../model/types.ts";
 import type { AgentInfo } from "../contracts.ts";
+import { lowerEffort } from "../model/intensity.ts";
 import { type Budget, BudgetExceededError } from "./budget.ts";
 import { many, rt } from "../i18n/index.ts";
 import { Estimate } from "./estimate.ts";
 import type { Gate } from "./gate.ts";
 import { type OutputAllowance, runToolCall, type Tool, type ToolResult } from "./tools.ts";
 
-export interface EffortContext {
+export interface IntensityContext {
   turns: number;
   lastTools: readonly string[];
 }
@@ -25,7 +26,7 @@ export interface AgentSpec extends AgentInfo {
   system: string;
   task: string;
   tools: readonly Tool[];
-  effort?: Effort | ((ctx: EffortContext) => Effort);
+  intensity?: Intensity | ((ctx: IntensityContext) => Intensity);
   /** Maximum output tokens, including reasoning/thinking tokens. */
   maxTokens?: number;
   /** Minimum output tokens to which `maxTokens` may be shrunk when remaining budget is tight. */
@@ -56,7 +57,7 @@ export interface AgentOutcome {
 
 export type EngineEvent =
   | { type: "agent_started"; agentId: string; role: AgentInfo["role"]; subject: string; task: string }
-  | { type: "model_replied"; agentId: string; response: ModelResponse }
+  | { type: "model_replied"; agentId: string; response: ModelResponse; intensity: Intensity }
   | { type: "model_retry"; agentId: string; reason: string; attempt: number }
   | { type: "tool_finished"; agentId: string; tool: string; arguments: string; ok: boolean; content: string }
   | { type: "agent_ended"; agentId: string; outcome: AgentOutcome };
@@ -133,7 +134,7 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
   let { totalUsd } = budget;
   /** Total spent at the time the root budget limit was last increased. */
   let spentBefore = 0;
-  /** Consecutive truncated responses; drives higher output caps and lower reasoning effort. */
+  /** Consecutive truncated responses; drives higher output caps and one step less reasoning effort. */
   let truncations = 0;
   const estimate = new Estimate(model, JSON.stringify(toolSpecs));
   /** Deferred commit callbacks (e.g., marking lines read), invoked only after the next model reply proves the tool output was delivered. */
@@ -168,8 +169,9 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
       await deps.gate?.pass(signal);
       turns++;
       let response: ModelResponse;
+      let intensity: Intensity;
       try {
-        response = await callModel(spec, effectiveDeps, messages, toolSpecs, estimate, truncations, { turns, lastTools }, cost, signal);
+        ({ response, intensity } = await callModel(spec, effectiveDeps, messages, toolSpecs, estimate, truncations, { turns, lastTools }, cost, signal));
       } catch (error) {
         if (!spec.refill || !(error instanceof BudgetExceededError)) throw error;
         const more = await spec.refill(signal);
@@ -178,7 +180,7 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
         turns--;
         continue;
       }
-      onEvent?.({ type: "model_replied", agentId: spec.id, response });
+      onEvent?.({ type: "model_replied", agentId: spec.id, response, intensity });
       messages.push(response.message);
       estimate.observe(response, messages);
       if (response.stop === "filtered") return await giveUp("filtered", rt("The response was blocked by the model's content filter."));
@@ -315,16 +317,18 @@ async function callModel(
   tools: AgentSpec["tools"][number]["spec"][],
   estimate: Estimate,
   truncations: number,
-  effortCtx: EffortContext,
+  intensityCtx: IntensityContext,
   cost: { total: number },
   signal: AbortSignal,
-): Promise<ModelResponse> {
+): Promise<{ response: ModelResponse; intensity: Intensity }> {
   const { budget } = spec;
   const minTokens = spec.minTokens ?? DEFAULT_MIN_TOKENS;
-  // Repeating the same token cap and effort after a truncation would likely truncate again.
+  // Repeating the same token cap and intensity after a truncation would likely truncate again.
   const wanted = Math.min(RAISED_MAX_TOKENS, (spec.maxTokens ?? DEFAULT_MAX_TOKENS) * 2 ** truncations);
-  const specEffort = typeof spec.effort === "function" ? spec.effort(effortCtx) : spec.effort;
-  const effort = truncations > 0 ? "low" : (specEffort ?? "high");
+  const specIntensity = typeof spec.intensity === "function" ? spec.intensity(intensityCtx) : spec.intensity;
+  const chosen = specIntensity ?? "high";
+  // One step down, never below medium. DeepSeek maps medium to high.
+  const intensity = truncations > 0 ? lowerEffort(chosen) : chosen;
   const maxWaitMs = deps.maxRetryWaitMs ?? MAX_RETRY_WAIT_MS;
   let waitedMs = 0;
   let billedAttempts = 0;
@@ -342,9 +346,9 @@ async function callModel(
       // The scan may be paused while waiting for budget reservation or retry backoff.
       await deps.gate?.pass(signal);
       charged = maxUsd; // Assume worst-case cost when billing outcome is uncertain.
-      const response = await counted(deps.gate, () => deps.model.complete({ messages, tools, maxTokens, effort, signal }));
+      const response = await counted(deps.gate, () => deps.model.complete({ messages, tools, maxTokens, intensity, signal }));
       charged = response.costUsd;
-      return response;
+      return { response, intensity };
     } catch (error) {
       if (!(error instanceof ModelError)) throw error;
       if (error.mayBeBilled) billedAttempts++;

@@ -20,7 +20,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 const FAKE = "sk-fake-setup-0123456789";
 const OTHER = "sk-fake-other-9876543210";
 const DEEPSEEK = "https://api.deepseek.com";
-const CONFIG = { baseUrl: "https://router.example/v1", model: "cfg-model", prices: { cacheHit: 0.1, cacheMiss: 1, output: 2 }, effort: "high", contextTokens: 328_000, stream: false };
+const CONFIG = { baseUrl: "https://router.example/v1", model: "cfg-model", prices: { cacheHit: 0.1, cacheMiss: 1, output: 2 }, contextTokens: 328_000, stream: false };
 const paste = (text: string) => `\x1b[200~${text}\x1b[201~`;
 
 const open: Finding = {
@@ -232,12 +232,14 @@ test("Escでやめると開始画面になり、調べ始めると設定、同�
   await s.when(/No API key yet[^]*Scan this folder/, "\x1b[200~target\x1b[201~", "\r");
   await s.when(/Which DeepSeek model/, "\r");
   await s.when(/How deeply should plastic scan/, "\r");
+  await s.when(/How hard should workers think/, "\r");
   await s.when(/How much may this scan cost/, "1");
   await s.when(/Which AI provider/, "\r");
   await s.when(/API key for/, KEY.esc);
   await s.when(/The scan did not start[^]*needs an API key[^]*Scan this folder/, "\r");
   await s.when(/Which DeepSeek model/, "\r");
   await s.when(/How deeply should plastic scan/, "\r");
+  await s.when(/How hard should workers think/, "\r");
   await s.when(/How much may this scan cost/, "1");
   await s.when(/Which AI provider/, "\r", paste(FAKE), "\r");
   await s.when(/Send the code to api\.deepseek\.com\?[^]*▌ Cancel/);
@@ -368,7 +370,7 @@ test("環境変数のキーは、その接続先の保存キーより優先し�
     assert.equal(source.provider!.needed(), false);
     // Project config wins over a provider saved in the UI. The saved origin key wins over the env var.
     assert.equal(source.connection, "cfg-model via router.example");
-    const at = send(starting(source), ..."/setting\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down);
+    const at = send(starting(source), ..."/setting\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down);
     assert.match(show(at), /▌ Provider and API key\s+API key set/);
     assert.ok(send(at, "\r").setup);
     assert.ok(!show(at).includes(OTHER));
@@ -418,10 +420,10 @@ test("設定ファイルの接続先は、画面で保存したプロバイダ�
   assert.deepEqual(await scan("--base-url", CONFIG.baseUrl), fromFile);
   s.save({ provider: "config", keys: { "https://router.example": OTHER } });
   assert.deepEqual(await scan(), fromFile);
-  s.config({ ...CONFIG, model: "newer", effort: "max" });
-  assert.deepEqual(await scan(), { ...fromFile, model: "newer", effort: "max" });
+  s.config({ ...CONFIG, model: "newer" });
+  assert.deepEqual(await scan(), { ...fromFile, model: "newer" });
   // When plastic.config.json points at DeepSeek, do not list the same endpoint twice
-  s.config({ model: "deepseek-flash", effort: "low" });
+  s.config({ model: "deepseek-flash" });
   await withSource(s, [], (source) => {
     const { choices } = source.provider!.info();
     assert.deepEqual(choices.map((c) => c.provider), ["config", "openai", "anthropic", "google"]);
@@ -447,7 +449,7 @@ test("画面で入れたキーは、前のキーも含めて、画面、報告�
   await s.when(/Which AI provider/, "\r", paste(FAKE), "\r");
   await started;
   // Changing the key mid-scan leaves the running scan alone, while redacting both keys
-  await s.when(/Scanning|Planning/, ..."/setting", "\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down);
+  await s.when(/Scanning|Planning/, ..."/setting", "\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down);
   await s.when(/API key set[^]*running one/, "\r");
   await s.when(/▌ DeepSeek\s+● API key saved/, "\r");
   await s.when(/press Enter to keep the saved one/, paste(`${OTHER}-longer`), "\r");
@@ -475,7 +477,7 @@ test("/setting から開き直してキーと接続先を変えられ、接続�
     let at = send(starting(source), ..."/setting\r");
     assert.match(show(at), /Sandbox[^]*▌ Allow internet[^]*‹ Disabled ›[^]*AI provider[^]*Provider and API key\s+no API key/);
     assert.doesNotMatch(show(at), /Prepare and runner VMs stay offline/);
-    at = send(at, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, "\r", "\r", FAKE, "\r");
+    at = send(at, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, "\r", "\r", FAKE, "\r");
     assert.match(show(at), /▌ Provider and API key\s+API key set ↵/);
     // Edit a mistyped key; canceling leaves the saved key unchanged
     at = send(at, "\r", "\r", OTHER, KEY.esc);
@@ -495,7 +497,7 @@ test("/setting から開き直してキーと接続先を変えられ、接続�
   // When plastic.config.json is broken, explain why the provider cannot be changed
   writeFileSync(join(s.base, "plastic.config.json"), "{");
   await withSource(s, [], (source) => {
-    const at = send(starting(source), ..."/setting\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, "\r");
+    const at = send(starting(source), ..."/setting\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, "\r");
     assert.equal(at.setup, undefined);
     assert.match(show(at), /Error in plastic\.config\.json/);
   });
@@ -513,14 +515,14 @@ test("設定でプロバイダーのみを選び、開始時にモデルを選�
 
     // Pressing "Scan this folder" opens the model picker where the 2nd option (Claude Opus 5.6) is selectable
     at = send(at, "\r");
-    assert.match(show(at), /\[1 Model\]\s+2 Depth\s+3 Budget\s+4 Consent\s+\[1\/4\][^]*Which Anthropic model[^]*Claude Sonnet 5\.6[^]*Claude Opus 5\.6/);
+    assert.match(show(at), /\[1 Model\]\s+2 Depth\s+3 Effort\s+4 Budget\s+5 Consent\s+\[1\/5\][^]*Which Anthropic model[^]*Claude Sonnet 5\.6[^]*Claude Opus 5\.6/);
     assert.doesNotMatch(show(at), /Past runs|Scan this folder/);
     at = send(at, KEY.down, "\r");
-    assert.match(show(at), /✓ Model\s+\[2 Depth\]\s+3 Budget\s+4 Consent\s+\[2\/4\][^]*How deeply should plastic scan\?[^]*1  Quick[^]*▌ 2  Standard[^]*3  Deep/);
+    assert.match(show(at), /✓ Model\s+\[2 Depth\]\s+3 Effort\s+4 Budget\s+5 Consent\s+\[2\/5\][^]*How deeply should plastic scan\?[^]*1  Quick[^]*▌ 2  Standard[^]*3  Deep/);
     assert.equal(source.connection, "claude-opus-5-6 via api.anthropic.com");
-    // Choosing Deep (3) saves it to settings and defaults the budget selector to $10.00
-    at = send(at, "3");
-    assert.match(show(at), /✓ Model\s+✓ Depth\s+\[3 Budget\]\s+4 Consent\s+\[3\/4\][^]*How much may this scan cost\?[^]*Deep[^]*▌ 3  \$10\.00/);
+    // Choosing Deep (3) saves it to settings, then Auto keeps the default and the budget selector is $10.00
+    at = send(at, "3", "\r");
+    assert.match(show(at), /✓ Model\s+✓ Depth\s+✓ Effort\s+\[4 Budget\]\s+5 Consent\s+\[4\/5\][^]*How much may this scan cost\?[^]*Deep[^]*▌ 3  \$10\.00/);
     assert.equal(source.settings?.().scanMode, "deep");
   });
   assert.deepEqual(s.saved(), {

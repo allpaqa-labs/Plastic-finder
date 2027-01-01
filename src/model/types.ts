@@ -16,13 +16,15 @@ export interface ToolSpec {
   parameters: Record<string, unknown>;
 }
 
-export type Effort = "low" | "high" | "max";
+import type { Intensity } from "./intensity.ts";
+
+export type { Intensity };
 
 export interface ModelRequest {
   messages: readonly Message[];
   tools: readonly ToolSpec[];
   maxTokens: number;
-  effort: Effort;
+  intensity: Intensity;
   signal: AbortSignal;
 }
 

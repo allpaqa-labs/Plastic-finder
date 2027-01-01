@@ -4,6 +4,7 @@ import type { Finding, ScanReport, VerifyEvent, VerifyJob } from "../contracts.t
 import { many, maybe, rt, t, writingIn } from "../i18n/index.ts";
 import { oneLine } from "../report/text.ts";
 import type { Opening } from "../ui/index.ts";
+import { parseWorkerEffort } from "../model/intensity.ts";
 import { startVerify } from "../verify-run.ts";
 import { consent, describeConnection } from "./connection.ts";
 import { type CliContext, isFinished, isFolder, message, parseLimits, UsageError, writeReports } from "./context.ts";
@@ -36,7 +37,7 @@ function start({ context, store, connection, allowInternet, saved }: JobHost, ..
       },
       judge: (...args) => parts.judge(...args),
     },
-    { runId, budgetUsd, maxParallel, ids, onEvent },
+    { runId, budgetUsd, maxParallel, ids, onEvent, ...(parseWorkerEffort(options.effort) && { workerEffort: parseWorkerEffort(options.effort) }) },
   );
   const finish = async () => {
     const report = redact(await job.done);

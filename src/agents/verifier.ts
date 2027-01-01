@@ -5,6 +5,7 @@ import type { ChildSpec } from "../engine/coordinator.ts";
 import { defineTool, type Tool, ToolFailure } from "../engine/tools.ts";
 import { checkPlace, endedText, ends, overviewRead, overviewSection, programInput, runnerExec, runnerNotes, setupNotes } from "./common.ts";
 import { ReadLog } from "./coverage.ts";
+import { resolveWorkerEffort } from "../model/intensity.ts";
 import { normalizeScanMode, SCAN_MODES } from "./mode.ts";
 import type { CandidateState, VerifierHost } from "./state.ts";
 import { clip, languageRule, PRECONDITION_RULE, SEVERITY_RULE, showPath, UNTRUSTED_RULE, untrusted } from "./text.ts";
@@ -178,7 +179,6 @@ export function verifierSpec(state: VerifierHost, c: CandidateState, budget: Bud
   const reads = new ReadLog();
   const delivered = new ReadLog();
   const { candidate } = c;
-  const [from, to] = c.fileChanged ? [1, state.files.get(candidate.file).lines] : [candidate.startLine, candidate.endLine];
   const record = [
     `題名: ${candidate.title}`,
     `初期重大度(未校正・参考値): ${candidate.severity} / 種類: ${candidate.category}`,
@@ -203,7 +203,7 @@ export function verifierSpec(state: VerifierHost, c: CandidateState, budget: Bud
       ...earlierSection(c),
     ].join("\n\n"),
     tools: [
-      // `reads` gates ruled_out once output is delivered to the model; `delivered` updates immediately to drive `effort()`.
+      // `reads` gates ruled_out once output is delivered to the model; `delivered` updates immediately to drive intensity.
       ...workspaceTools(state.deps.project, state.files, [reads], delivered),
       overviewRead(state),
       runnerExec(state),
@@ -211,7 +211,7 @@ export function verifierSpec(state: VerifierHost, c: CandidateState, budget: Bud
       candidateClose(state, c, reads),
     ],
     budget,
-    effort: () => modeProfile.verifierEffort(delivered.includes(candidate.file, from, to)),
+    intensity: c.effort ?? resolveWorkerEffort(state.workerEffort),
     maxTokens: 16_000,
     minTokens: 8_192,
     maxTurns: modeProfile.verifierMaxTurns,

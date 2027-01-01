@@ -17,7 +17,7 @@ import {
 } from "ai";
 import { rt } from "../i18n/index.ts";
 import {
-  type Effort,
+  type Intensity,
   type Message,
   type ModelClient,
   ModelError,
@@ -27,6 +27,7 @@ import {
   type ToolCall,
   type Usage,
 } from "./types.ts";
+import { vendorValue } from "./intensity.ts";
 
 // https://api-docs.deepseek.com/quick_start/pricing (checked 2026-12-28). USD per million tokens.
 const OFF_PEAK: Prices = { cacheHit: 0.003, cacheMiss: 0.15, output: 0.6 };
@@ -258,8 +259,6 @@ export interface AiSdkOptions {
   limits?: Partial<TimeLimits>;
   /** Custom pricing; treated as flat rates with no peak multiplier. */
   prices?: Prices;
-  /** Pin a fixed reasoning effort for models that accept only one value. */
-  effort?: Effort;
   contextTokens?: number;
   /** Extra request headers, already resolved from config. */
   headers?: Record<string, string>;
@@ -277,7 +276,6 @@ export class AiSdkClient implements ModelClient {
   readonly #stream: boolean;
   readonly #limits: TimeLimits;
   readonly #prices: Prices | undefined;
-  readonly #effort: Effort | undefined;
   readonly #headers: Record<string, string> | undefined;
   readonly contextTokens: number | undefined;
 
@@ -289,7 +287,6 @@ export class AiSdkClient implements ModelClient {
     this.#baseUrl = (options.baseUrl ?? defaultBaseUrl(this.#provider)).replace(/\/+$/, "");
     this.#host = new URL(this.#baseUrl).host;
     this.#prices = options.prices;
-    this.#effort = options.effort;
     this.#headers = options.headers;
     this.contextTokens = options.contextTokens;
     this.#stream = options.stream ?? true;
@@ -364,13 +361,12 @@ export class AiSdkClient implements ModelClient {
     const startedAt = new Date();
     const limits = new Limits(this.#limits);
     const signal = AbortSignal.any([request.signal, limits.signal]);
-    const effort = this.#effort ?? request.effort;
     const state = { responded: false };
     const customFetch = this.#makeFetch(limits, state);
     const model = this.#createModel(customFetch);
     const messages = toModelMessages(request.messages, this.#provider);
     const tools = toToolSet(request.tools);
-    const providerOptions = providerOptionsFor(this.#provider, effort);
+    const providerOptions = providerOptionsFor(this.#provider, this.#modelId, request.intensity);
 
     try {
       const outcome = this.#stream
@@ -666,16 +662,16 @@ function toModelMessages(messages: readonly Message[], provider?: ProviderKind):
 
 type ProviderOpts = NonNullable<Parameters<typeof generateText>[0]["providerOptions"]>;
 
-function providerOptionsFor(provider: ProviderKind, effort: Effort): ProviderOpts | undefined {
+function providerOptionsFor(provider: ProviderKind, model: string, intensity: Intensity): ProviderOpts | undefined {
   switch (provider) {
     case "deepseek":
-      return { deepseek: { thinking: { type: "enabled" }, reasoningEffort: effort } };
+      return { deepseek: { thinking: { type: "enabled" }, reasoningEffort: vendorValue("deepseek", model, intensity) } };
     case "openai":
-      return { openai: { reasoningEffort: effort === "max" ? "xhigh" : effort } };
+      return { openai: { reasoningEffort: vendorValue("openai", model, intensity) } };
     case "anthropic":
-      return { anthropic: { thinking: { type: "adaptive" }, effort, cacheControl: { type: "ephemeral" } } };
+      return { anthropic: { thinking: { type: "adaptive" }, effort: vendorValue("anthropic", model, intensity), cacheControl: { type: "ephemeral" } } };
     case "google":
-      return { google: { thinkingConfig: { includeThoughts: true, thinkingLevel: effort === "max" ? "xhigh" : effort } } };
+      return { google: { thinkingConfig: { includeThoughts: true, thinkingLevel: vendorValue("google", model, intensity) } } };
     case "openai-compatible":
       return undefined;
   }

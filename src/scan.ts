@@ -1,5 +1,6 @@
 import { chiefSpec } from "./agents/chief.ts";
 import { DEFAULT_SCAN_MODE, normalizeScanMode } from "./agents/mode.ts";
+import { DEFAULT_WORKER_EFFORT, normalizeWorkerEffort, type WorkerEffort } from "./model/intensity.ts";
 import { type SavedUnitProgress, ScanState } from "./agents/state.ts";
 import { runStaticTriage } from "./analysis/triage.ts";
 import type {
@@ -48,6 +49,8 @@ export interface ScanOptions {
   resumeFrom?: ScanReport | undefined;
   /** Scan depth. Defaults to standard. */
   mode?: ScanMode | undefined;
+  /** Worker effort. Defaults to auto. Resume reuses the prior report when omitted. */
+  workerEffort?: WorkerEffort | undefined;
   /** Plain-text progress messages. */
   onProgress?: (message: string) => void;
   /** Events for the UI. */
@@ -72,6 +75,7 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
   const { runId, target, signal, resumeFrom } = options;
   const startedAt = resumeFrom?.startedAt ?? new Date().toISOString();
   const mode: ScanMode = normalizeScanMode(options.mode ?? resumeFrom?.mode, DEFAULT_SCAN_MODE);
+  const workerEffort: WorkerEffort = normalizeWorkerEffort(options.workerEffort ?? resumeFrom?.workerEffort, DEFAULT_WORKER_EFFORT);
   const language = reportLang();
   const budget = new Budget(options.budgetUsd);
   const models = new Set<string>(resumeFrom?.models ?? []);
@@ -100,8 +104,17 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
     activity: (id, text) => emit({ type: "activity", id, text }),
     cost: (spentUsd) => emit({ type: "cost", spentUsd }),
   });
+  const effort: NonNullable<ScanReport["effort"]> = { ...(resumeFrom?.effort ?? {}) };
   const onEvent = (event: EngineEvent) => {
-    if (event.type === "model_replied") models.add(event.response.model);
+    if (event.type === "model_replied") {
+      models.add(event.response.model);
+      const row = effort[event.intensity] ?? { calls: 0, outputTokens: 0, costUsd: 0 };
+      effort[event.intensity] = {
+        calls: row.calls + 1,
+        outputTokens: row.outputTokens + event.response.usage.outputTokens,
+        costUsd: row.costUsd + event.response.costUsd,
+      };
+    }
     record(() => store.appendEvent(runId, event));
     if (event.type === "agent_started") emit({ type: "agent_started", agent: { id: event.agentId, role: event.role, subject: event.subject } });
     watch(event);
@@ -142,6 +155,7 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
     },
     progress,
     mode,
+    workerEffort,
     changed,
   });
   if (resumeFrom) {
@@ -210,6 +224,8 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
       models: [...models],
       language,
       mode,
+      workerEffort,
+      effort: structuredClone(effort),
       ...(resumeFrom?.verifications && { verifications: resumeFrom.verifications }),
       ...(resumeFrom?.origin && { origin: resumeFrom.origin }),
       ...(resumeFrom?.instructions?.length && { instructions: resumeFrom.instructions }),
