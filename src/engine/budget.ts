@@ -16,6 +16,8 @@ export interface ReserveOptions {
    * concurrent overruns cannot add up past the limit. Calls wait for it but are never refused over it. Defaults to `expectedUsd`.
    */
   riskUsd?: number;
+  /** The chief: once the user declines more funds, it alone may spend what is left, to write the summary. */
+  lead?: boolean;
 }
 
 /**
@@ -27,8 +29,8 @@ export type BudgetPauseHandler = () => Promise<boolean>;
 
 /**
  * Single global LLM cost limiter (Strix-style).
- * Supports unlimited runs (`Infinity`, the default), an optional scan-wide USD ceiling,
- * and Strix-style context-preserving pause when interactive runs hit the limit.
+ * Supports unlimited runs (`Infinity`, the default) and an optional scan-wide USD ceiling.
+ * At the ceiling, interactive runs park every agent before its next call until the user decides; other runs stop.
  */
 export class Budget {
   #limit: number;
@@ -45,6 +47,7 @@ export class Budget {
   #prompting = false;
   /** True once the user declined to add funds so parked callers exit with `BudgetExceededError`. */
   #ended = false;
+  #revision = 0;
   #parked: PromiseWithResolvers<boolean> | undefined;
 
   constructor(limitUsd: number = Infinity) {
@@ -61,6 +64,20 @@ export class Budget {
 
   get unlimited(): boolean {
     return !Number.isFinite(this.#limit);
+  }
+
+  /** Whether reaching the limit pauses for the user instead of stopping the agents. False once the user declined. */
+  get pausable(): boolean {
+    return !this.unlimited && this.#onExhausted !== undefined && !this.#ended;
+  }
+
+  get declined(): boolean {
+    return this.#ended;
+  }
+
+  /** Changes whenever the user raises the limit or declines, so a call planned beforehand can be planned again. */
+  get revision(): number {
+    return this.#revision;
   }
 
   get spentUsd(): number {
@@ -87,7 +104,7 @@ export class Budget {
     return Number.isFinite(cap) && cap > 0 ? this.#spent / cap : 0;
   }
 
-  /** Register a context-preserving pause handler (Strix `budget_policy = "pause"`). */
+  /** Pause for the user at the limit instead of stopping (Strix's interactive mode). */
   setPauseHandler(handler: BudgetPauseHandler | undefined) {
     this.#onExhausted = handler;
   }
@@ -117,7 +134,7 @@ export class Budget {
       // If another caller already triggered a pause cycle, park right here before touching funds.
       if (this.#pausing) {
         const resumed = await this.#waitForPause(signal);
-        if (resumed) continue;
+        if (resumed || options?.lead) continue;
         throw this.#exceeded(capFraction);
       }
 
@@ -133,9 +150,8 @@ export class Budget {
         }
         const cap = this.capUsd(capFraction);
         const remaining = Math.max(0, cap - this.#spent);
-        if (holdUsd > remaining + EPSILON) {
-          // Park subagents (capFraction < 1) with their conversation context intact; chief (capFraction === 1) uses Coordinator refill so it receives the resume message.
-          if (capFraction < 1 && this.#onExhausted && !this.#ended) {
+        if (holdUsd > remaining + EPSILON || (this.#ended && !options?.lead)) {
+          if (this.pausable) {
             this.#beginPause();
             resolve(false);
             return true;
@@ -179,6 +195,7 @@ export class Budget {
     if (this.unlimited) return;
     this.#limit += amountUsd;
     this.#ended = false;
+    this.#revision++;
     this.#wake();
   }
 
@@ -187,6 +204,11 @@ export class Budget {
     return new BudgetExceededError(
       rt("Reached the cost limit (used {0}, limit {1})", `$${this.#spent.toFixed(4)}`, `$${cap.toFixed(4)}`),
     );
+  }
+
+  #decline() {
+    this.#ended = true;
+    this.#revision++;
   }
 
   #beginPause() {
@@ -213,13 +235,13 @@ export class Budget {
       .then(
         (resumed) => {
           clear();
-          if (!resumed) this.#ended = true;
+          if (!resumed) this.#decline();
           parked.resolve(resumed);
           this.#wake();
         },
         (error) => {
           clear();
-          this.#ended = true;
+          this.#decline();
           parked.reject(error);
           this.#wake();
         },

@@ -179,7 +179,7 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
   let declinedBudget = false;
   let activeBudgetAsk: Promise<string | undefined> | undefined;
   if (options.pausable && !budget.unlimited) {
-    budget.setPauseHandler(async () => (await askForBudget(signal)) !== undefined);
+    budget.setPauseHandler(async () => (await askForBudget(signal, { units: 0, candidates: 0 })) !== undefined);
   }
   const runnable = !signal.aborted && project.files.length > 0;
   if (runnable) {
@@ -255,7 +255,7 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
     const startId = resumeFrom ? (store.nextAgentSeq?.(runId) ?? 1) : 1;
     const coordinator: Coordinator = new Coordinator(
       { model, ...(deps.roleModels && { roleModels: deps.roleModels }), onEvent, gate: options.gate },
-      { maxParallel: options.maxParallel, signal, startId, refuseFinish: () => state.finishRefusal(), refill: options.pausable ? askForBudget : undefined },
+      { maxParallel: options.maxParallel, signal, startId, refuseFinish: () => state.finishRefusal(), refill: options.pausable ? (stop) => askForBudget(stop) : undefined },
     );
     try {
       return (await coordinator.run(chiefSpec(state, () => coordinator))).chief;
@@ -264,10 +264,11 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
     }
   }
 
-  async function askForBudget(stop: AbortSignal): Promise<string | undefined> {
+  /** `fallback` asks even with no units or candidates left, for when the chief still needs funds to plan or summarize. */
+  async function askForBudget(stop: AbortSignal, fallback?: NonNullable<ScanState["waiting"]>): Promise<string | undefined> {
     if (declinedBudget) return undefined;
     if (activeBudgetAsk) return await activeBudgetAsk;
-    const { waiting } = state;
+    const waiting = state.waiting ?? fallback;
     if (!waiting) return undefined;
     const work = (async () => {
       await options.gate?.pass(stop); // Do not prompt for budget while paused by the user.

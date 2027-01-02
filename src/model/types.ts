@@ -6,7 +6,8 @@ export interface ToolCall {
 }
 
 export type Message =
-  | { role: "system" | "user"; content: string }
+  /** `transient` marks a trailing message that is sent once and absent from later requests, so caches must end before it. */
+  | { role: "system" | "user"; content: string; transient?: boolean }
   | { role: "assistant"; content: string; reasoning?: string; toolCalls: ToolCall[] }
   | { role: "tool"; toolCallId: string; content: string };
 

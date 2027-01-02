@@ -819,27 +819,28 @@ test("予算が尽きたらコンテキストを保持したまま判断を待�
   assert.equal(report.summary, "総括");
 });
 
-test("待っているときに終えると、追加の予算を要求せず総括を書いて終わる", async () => {
+test("待っているときに終えると、追加の予算を要求せず、そこまでの結果を残して終わる", async () => {
   const { report, decisions } = await tight((live) => (live.finish(), live.resume(1)));
   assert.equal(decisions.length, 1);
-  assert.deepEqual([report.summarized, report.complete, report.cost.limitUsd], [true, false, 0.15]);
-  assert.match(report.summary, /^総括/);
+  assert.deepEqual([report.summarized, report.complete, report.cost.limitUsd], [false, false, 0.15]);
+  assert.match(report.summary, /^The scan ended early\. .*cost limit/);
+  assert.ok(report.units.some((u) => u.status === "done"));
+  assert.ok(report.cost.spentUsd <= 0.15 + 1e-9);
 
-  // Non-pausable scan finishes with the same incomplete outcome and zero pauses
+  // A run that cannot pause keeps 10% for the chief, so it still gets a summary.
   const plain = await tight(() => assert.fail("待たない"), { pausable: false });
   assert.deepEqual(plain.decisions, []);
   assert.deepEqual([plain.report.summarized, plain.report.complete], [true, false]);
 });
 
-test("chiefの費用が作業中に尽きたら、担当者が終わってから待ち、足されたら続ける", async () => {
+test("chiefの費用が作業中に尽きても待ち、足されたら続ける", async () => {
   let burned = false;
-  const { report, decisions, requests } = await tight((live) => live.resume(0.3), {
+  const { report, decisions } = await tight((live) => ((burned = true), live.resume(0.3)), {
     scripts: {
       // Immediately after dispatching, only chief burns through budget by over-thinking
       chief: (r) => {
         if (turnOf(r) === 0) return use("plan_submit", { ...PLAN, units: Object.keys(SMALL).map((path) => ({ ...PLAN.units[0]!, title: path, files: [path] })), exclusions: [] });
         if (turnOf(r) === 1) return use("unit_dispatch");
-        if (r.messages.some((m) => m.role === "user" && m.content.includes("予算を $"))) burned = true;
         return burned ? chief(r) : { ...use("coverage_status"), outputTokens: 4_000 };
       },
     },
@@ -847,17 +848,20 @@ test("chiefの費用が作業中に尽きたら、担当者が終わってから
   assert.equal(burned, true);
   assert.equal(decisions[0]!.type, "paused");
   assert.equal(report.complete, true, report.summary);
-  const resumed = requests("chief").find((r) => r.messages.at(-1)!.role === "user" && r.messages.at(-1)!.content.includes("予算を $0.30"))!;
-  assert.match(resumed.messages.at(-1)!.content, /未読の報告が\d+件あります/);
 });
 
 test("計画の前に費用が尽きても待ち、足されたら計画から続け、終えれば予算切れとして終わる", async () => {
-  const wander = (r: ModelRequest) => (r.messages.some((m) => m.role === "user" && m.content.includes("計画がまだありません")) ? undefined : { ...use("project_profile"), outputTokens: 3_000 });
+  let funded = false;
   const plan = use("plan_submit", { ...PLAN, units: [{ ...PLAN.units[0]!, files: ["a.ts", "b.ts", "c.ts", "d.ts"] }], exclusions: [] });
-  const script = (r: ModelRequest) => wander(r) ?? (r.messages.at(-1)!.role === "user" ? plan : lastResults(r)[0]!.startsWith("計画を受け付けました") ? use("unit_dispatch") : chief(r));
-  const more = await tight((live) => live.resume(0.5), { scripts: { chief: script } });
+  const script = (r: ModelRequest) => {
+    if (!funded) return { ...use("project_profile"), outputTokens: 3_000 };
+    if (!r.messages.some((m) => m.role === "tool" && m.content.startsWith("計画を受け付けました"))) return plan;
+    return lastResults(r)[0]!.startsWith("計画を受け付けました") ? use("unit_dispatch") : chief(r);
+  };
+  const more = await tight((live) => ((funded = true), live.resume(0.5)), { scripts: { chief: script } });
   assert.deepEqual(more.decisions, [{ type: "paused", units: 0, candidates: 0 }, { type: "resumed", limitUsd: 0.65 }]);
   assert.equal(more.report.complete, true, more.report.summary);
+  funded = false;
   const over = await tight((live) => live.finish(), { scripts: { chief: script } });
   assert.match(over.report.summary, /ended early\. Chief status budget/);
   assert.deepEqual([over.decisions.length, over.report.plan], [1, null]);
@@ -1239,6 +1243,8 @@ test("順番を待つ間に止められた検証は、試したことになら�
 test("少ない予算で調査担当6人と検証担当が同時に動いても、上限を超えず、固まらず、最後まで終わる", { timeout: 30_000 }, async () => {
   const files = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`m${i}.ts`, linesOf(60)]));
   for (const [budgetUsd, pausable] of [[0.12, false], [0.3, false], [0.12, true], [1, false]] as const) {
+    // Without the 10% reserve, a call started on the last funds can end past the limit, by less than its full reply.
+    const slack = pausable ? 0.012 : 1e-9;
     const active = new Map<string, string>();
     const most: Record<string, number> = {};
     let both = 0;
@@ -1279,14 +1285,14 @@ test("少ない予算で調査担当6人と検証担当が同時に動いても�
         both = Math.max(both, Math.min(count("hunter"), count("verifier")));
         if (e.type === "cost" || e.type === "agent_ended") {
           const { cost } = scanning!.snapshot();
-          if (cost.limitUsd !== null && cost.spentUsd > cost.limitUsd + 1e-9) over++;
+          if (cost.limitUsd !== null && cost.spentUsd > cost.limitUsd + slack) over++;
         }
         if (e.type === "paused") void (++pauses < 6 ? scanning!.resume(0.2) : scanning!.finish());
       },
     });
     const label = JSON.stringify([budgetUsd, pausable, most, both, report.summary]);
     assert.equal(over, 0, label);
-    assert.ok(report.cost.limitUsd !== null && report.cost.spentUsd <= report.cost.limitUsd + 1e-9, label);
+    assert.ok(report.cost.limitUsd !== null && report.cost.spentUsd <= report.cost.limitUsd + slack, label);
     assert.ok(most.hunter! <= 6 && most.verifier! <= 6, label);
     staffOf(events);
     assert.ok(report.units.every((u) => u.status !== "running"), label);

@@ -40,9 +40,10 @@ export class Estimate {
     this.#unsentBaseTokens = this.#toolsTokens;
   }
 
-  observe(response: ModelResponse, messages: readonly Message[]) {
+  /** `transient` lists messages sent with this call only; they are not part of the context that follows. */
+  observe(response: ModelResponse, messages: readonly Message[], transient: readonly Message[] = []) {
     const { cacheHitTokens, cacheMissTokens, outputTokens } = response.usage;
-    const prompt = cacheHitTokens + cacheMissTokens;
+    const prompt = Math.max(0, cacheHitTokens + cacheMissTokens - Math.ceil(this.#tokensOf(transient, 0) * this.#tokenScale));
     const unsent = messages.slice(this.#counted, -1); // Exclude the reply just appended.
     const sent = this.#bytesOf(unsent, this.#unsentBase);
     const estTokens = this.#tokensOf(unsent, this.#unsentBaseTokens);

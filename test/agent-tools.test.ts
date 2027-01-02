@@ -319,6 +319,21 @@ test("予算: 80%到達後は未検証候補の検証を優先し、新規hunter
   assert.equal(state.dispatchable(b), true);
 });
 
+test("予算: 対話モードでは90%の枠も80%での切り上げもなく、終えると決めた後は新しく始めない", async () => {
+  const state = await makeState({ "a.ts": linesOf(100), "b.ts": linesOf(100) }, 1);
+  const { budget } = state.deps;
+  budget.setPauseHandler(async () => false);
+  const [a, b] = submit(state, [unit(["a.ts"]), unit(["b.ts"])]) as [ReturnType<typeof state.unit>, ReturnType<typeof state.unit>];
+  state.startUnit(a);
+  const c = state.candidate(state.addCandidate({ unitId: "u1", title: "bug", severity: "high", category: "c", file: "a.ts", startLine: 1, endLine: 1, description: "d" }));
+  (await budget.reserve(0.95, never, { capFraction: state.budgetReserve }))(0.95);
+  assert.deepEqual([state.budgetReserve, state.shouldWrapUpHunter(), state.dispatchable(b), state.verifiable(c)], [1, false, true, true]);
+  await assert.rejects(budget.reserve(0.1, never, { capFraction: state.budgetReserve }), /cost limit/);
+  assert.deepEqual([budget.pausable, state.dispatchable(b), state.verifiable(c), state.finishRefusal()], [false, false, false, undefined]);
+  state.addBudget(1);
+  assert.deepEqual([budget.pausable, state.dispatchable(b), state.verifiable(c)], [true, true, true]);
+});
+
 test("予算: 検証はサブエージェント枠が残っている限りすべて派遣でき、90%到達で止まる", async () => {
   const state = await makeState({ "a.ts": linesOf(100) }, 1);
   submit(state, [unit(["a.ts"])]);
