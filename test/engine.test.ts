@@ -589,6 +589,18 @@ test("一時停止: 再試行を待つ間に止めると、再開するまで呼
   }
 });
 
+test("予算: 待つ間に他の呼び出しが予算を使ったら、出力の上限を残りに合わせて決め直す", async () => {
+  const budget = new Budget(1);
+  const other = await budget.reserve(0.9, never);
+  const model = new ScriptedModel(() => finish("ok"), { prices: { cost: () => 0, max: (_, output) => output * 1e-5 } });
+  const done = runAgent({ id: "a", role: "hunter", subject: "", budget, system: "s", task: "t", tools: [agentFinish], maxTokens: 32_000, minTokens: 1_000 }, { model }, never);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(model.requests.length, 0);
+  other(0.9);
+  assert.equal((await done).status, "finished");
+  assert.deepEqual(model.requests.map((r) => r.maxTokens), [8_000]);
+});
+
 test("対話モード: 足さずに終えると、子は止まり、chiefだけが残りの予算で総括する", async () => {
   const log: string[] = [];
   const budget = new Budget(0.1);

@@ -322,14 +322,13 @@ async function callModel(
     const messages = [...history, ...sent];
     // Shrink the output token cap only when a full-length reply would exceed the remaining finite budget.
     let maxTokens = Math.max(wanted, minTokens);
-    const remaining = budget.remainingUsd(capFraction);
-    const tooMuch = () => !budget.unlimited && estimate.fullReplyUsd(messages, maxTokens) > remaining;
-    while (maxTokens > minTokens && tooMuch()) maxTokens = Math.max(minTokens, Math.floor(maxTokens / 2));
+    const tooMuch = () => maxTokens > minTokens && !budget.unlimited && estimate.fullReplyUsd(messages, maxTokens) > budget.remainingUsd(capFraction);
+    while (tooMuch()) maxTokens = Math.max(minTokens, Math.floor(maxTokens / 2));
     const maxUsd = estimate.maxUsd(messages, maxTokens);
     const expectedUsd = Math.min(maxUsd, estimate.expectedUsd(messages, maxTokens));
     const settle = await budget.reserve(maxUsd, signal, { capFraction, expectedUsd, riskUsd: estimate.fullReplyUsd(messages, maxTokens), lead: spec.role === "chief" });
-    if (budget.revision !== revision) {
-      // The user decided while this call waited, so its warnings and output cap are out of date.
+    if (budget.revision !== revision || tooMuch()) {
+      // While this call waited, the user decided or other calls spent the funds its output cap was sized for.
       settle(0);
       attempt--;
       continue;
