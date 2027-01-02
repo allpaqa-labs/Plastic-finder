@@ -77,11 +77,7 @@ export function cannotRunCandidate(path: string, setup: SetupStatus): string | u
   const normalized = path.replace(/^(\.\/)+/, "");
   for (const entry of setup.unrunnablePaths ?? []) {
     if (entry.language && lang !== entry.language) continue;
-    const prefix = entry.prefix.replace(/^(\.\/)+/, "");
-    const clean = prefix.replace(/\/+$/, "");
-    if (clean === "" || normalized === clean || normalized.startsWith(`${clean}/`)) {
-      return entry.reason;
-    }
+    if (isUnder(normalized, entry.prefix) && !entry.except?.some((prefix) => isUnder(normalized, prefix))) return entry.reason;
   }
   if (lang) return undefined;
   const other = unsupportedLanguageName(path);
@@ -89,6 +85,11 @@ export function cannotRunCandidate(path: string, setup: SetupStatus): string | u
     return rt("Bugs in {0} cannot be confirmed. Only {1} code can be run.", other, LANGUAGES.map((l) => LANGUAGE[l].label).join(", "));
   }
   return undefined;
+}
+
+function isUnder(path: string, prefix: string): boolean {
+  const clean = prefix.replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+  return clean === "" || path === clean || path.startsWith(`${clean}/`);
 }
 
 /** Languages that agents can read to propose candidates, but cannot execute to confirm bugs. */

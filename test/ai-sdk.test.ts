@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import { AiSdkClient, detectProvider, type ProviderKind } from "../src/model/ai-sdk.ts";
-import type { ModelRequest } from "../src/model/types.ts";
+import type { Message, ModelRequest } from "../src/model/types.ts";
 
 const KEY = "test-sdk-key-01234567";
 
@@ -135,6 +135,24 @@ test("Anthropic: Messages API で思考・ツール呼び出し・キャッシ�
   assert.equal(res.message.reasoning, "Inspect a.ts first");
   assert.deepEqual(res.message.toolCalls, [{ id: "toolu_1", name: "read_file", arguments: '{"path":"a.ts"}' }]);
   assert.deepEqual(res.usage, { cacheHitTokens: 300, cacheMissTokens: 500, outputTokens: 80 });
+});
+
+test("Anthropic: 1回だけ送る警告があるときは、その手前までをキャッシュする", async (t) => {
+  const bodies: any[] = [];
+  const client = await serve(t, "anthropic", "claude-sonnet-5-6", (_, res, body) => {
+    bodies.push(body);
+    res.end(JSON.stringify({ id: "m", type: "message", role: "assistant", model: "x", stop_reason: "end_turn", stop_sequence: null, content: [{ type: "text", text: "ok" }], usage: { input_tokens: 1, output_tokens: 1 } }));
+  });
+  const messages: Message[] = [
+    ...req().messages,
+    { role: "assistant", content: "", toolCalls: [{ id: "toolu_1", name: "read_file", arguments: '{"path":"a.ts"}' }] },
+    { role: "tool", toolCallId: "toolu_1", content: "code" },
+  ];
+  await client.complete(req({ messages }));
+  await client.complete(req({ messages: [...messages, { role: "user", content: "[NOTICE]", transient: true }, { role: "user", content: "[URGENT]", transient: true }] }));
+  const marked = (body: any) => [body.cache_control !== undefined, ...body.messages.flatMap((m: any) => m.content.map((p: any) => [p.type, p.cache_control !== undefined]))];
+  assert.deepEqual(marked(bodies[0]), [true, ["text", false], ["tool_use", false], ["tool_result", false]]);
+  assert.deepEqual(marked(bodies[1]), [false, ["text", false], ["tool_use", false], ["tool_result", true], ["text", false], ["text", false]]);
 });
 
 test("各プロバイダーは抽象的な intensity を、そのモデルが受け付ける値へ写す", async (t) => {

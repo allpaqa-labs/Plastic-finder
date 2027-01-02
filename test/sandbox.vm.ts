@@ -9,6 +9,7 @@ import { availableParallelism, networkInterfaces, tmpdir, totalmem } from "node:
 import { dirname, join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { ProjectSandbox, Vm } from "../src/contracts.ts";
+import { runStaticTriage } from "../src/analysis/triage.ts";
 import { openProject, runnerLimit, vmSize } from "../src/sandbox/index.ts";
 import { sdk } from "../src/sandbox/machines.ts";
 import { judgeRepro } from "../src/verify/index.ts";
@@ -92,6 +93,15 @@ describe("JavaScript / TypeScript のプロジェクト", () => {
       await vm.writeFile("/repro/b.cts", 'const ms = require("ms"); console.log(ms("2s"));');
       assert.equal((await vm.exec("node", ["/repro/b.cts"])).stdout, "2000\n");
     });
+  });
+
+  test("静的解析の道具が入り、対象の指摘が得られる", async () => {
+    const lint = await runStaticTriage({ files: [{ path: "src/nan.mjs", bytes: 1, lines: 1 }], newRunner: async (signal, use) => {
+      const vm = await box.newRunner(signal, use);
+      await vm.writeFile("/work/src/nan.mjs", "export const f = (v) => v === NaN;\n");
+      return vm;
+    } }, ["javascript"], never);
+    assert.match(lint.get("src/nan.mjs")?.samples[0] ?? "", /use-isnan/);
   });
 
   test("よくある書き方のTypeScriptをそのまま実行できる", async () => {

@@ -59,6 +59,8 @@ export type Language = "javascript" | "python" | "rust" | "go";
 export interface UnrunnablePath {
   /** Directory prefix relative to the target root ("" for root, otherwise ending with "/"). */
   prefix: string;
+  /** Directory prefixes inside `prefix` that belong to other crates and are judged on their own. */
+  except?: string[];
   /** Human-readable reason candidates under this path cannot be compiled or run. */
   reason: string;
   /** Optional language scope so multi-language repos only skip matching files. */
@@ -113,7 +115,7 @@ export interface FileMetrics {
   isTest: boolean;
   /** Indicators of proximity to high-impact boundaries such as external input or authentication. */
   signals: Array<"input" | "auth" | "database" | "filesystem" | "process" | "network">;
-  /** Number of findings reported by fast in-VM static analyzers (Oxlint / Ruff / go vet / Clippy). */
+  /** Number of findings reported by static analyzers run in disposable VMs (Oxlint / Ruff / go vet / Clippy). */
   lintCount?: number;
   /** Sample diagnostic messages from static analysis (up to a few items). */
   lintSamples?: string[];

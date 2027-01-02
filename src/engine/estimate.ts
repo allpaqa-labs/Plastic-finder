@@ -13,6 +13,7 @@ const PER_MESSAGE = 16;
  * Dual cost estimator for the next model call:
  * - max: worst-case upper bound (1 byte = 1 token for unsent data, no caching). Enforces the hard root cap.
  * - expected: calibrated estimate from the BPE tokenizer (gpt-tokenizer) and observed usage. Drives soft allocation and wrap-up nudges.
+ * - fullReply: expected input plus the whole output cap. Held during concurrent calls so their overruns cannot add up.
  */
 export class Estimate {
   readonly #model: ModelClient;
@@ -39,9 +40,10 @@ export class Estimate {
     this.#unsentBaseTokens = this.#toolsTokens;
   }
 
-  observe(response: ModelResponse, messages: readonly Message[]) {
+  /** `transient` lists messages sent with this call only; they are not part of the context that follows. */
+  observe(response: ModelResponse, messages: readonly Message[], transient: readonly Message[] = []) {
     const { cacheHitTokens, cacheMissTokens, outputTokens } = response.usage;
-    const prompt = cacheHitTokens + cacheMissTokens;
+    const prompt = Math.max(0, cacheHitTokens + cacheMissTokens - Math.ceil(this.#tokensOf(transient, 0) * this.#tokenScale));
     const unsent = messages.slice(this.#counted, -1); // Exclude the reply just appended.
     const sent = this.#bytesOf(unsent, this.#unsentBase);
     const estTokens = this.#tokensOf(unsent, this.#unsentBaseTokens);
@@ -89,12 +91,18 @@ export class Estimate {
   }
 
   expectedUsd(messages: readonly Message[], maxTokens: number): number {
-    const prefix = this.#known * (1 - this.#cached + this.#cached * CACHED_PRICE);
     const output = this.#replies === 0 ? 2_000 : Math.max(1_000, (this.#outputs / this.#replies) * MARGIN);
-    return this.#model.maxCostUsd(
-      Math.ceil(prefix + this.#unsentTokens(messages) * this.#tokenScale * MARGIN),
-      Math.ceil(Math.min(output, maxTokens)),
-    );
+    return this.#model.maxCostUsd(this.#expectedInput(messages), Math.ceil(Math.min(output, maxTokens)));
+  }
+
+  /** Same calibrated input as `expectedUsd`, but assuming the reply uses its entire output cap. */
+  fullReplyUsd(messages: readonly Message[], maxTokens: number): number {
+    return this.#model.maxCostUsd(this.#expectedInput(messages), maxTokens);
+  }
+
+  #expectedInput(messages: readonly Message[]): number {
+    const prefix = this.#known * (1 - this.#cached + this.#cached * CACHED_PRICE);
+    return Math.ceil(prefix + this.#unsentTokens(messages) * this.#tokenScale * MARGIN);
   }
 
   #unsentBytes(messages: readonly Message[]): number {

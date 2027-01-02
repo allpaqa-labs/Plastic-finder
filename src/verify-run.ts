@@ -10,6 +10,7 @@ import {
   newCandidate,
   unsettled,
   type VerifierHost,
+  VerifyPacing,
 } from "./agents/state.ts";
 import { normalizeScanMode } from "./agents/mode.ts";
 import { DEFAULT_WORKER_EFFORT, normalizeWorkerEffort, resolveWorkerEffort, type WorkerEffort } from "./model/intensity.ts";
@@ -339,6 +340,7 @@ class VerifyState implements VerifierHost {
   readonly #vmWork = new VmWork();
   readonly #budget: Budget;
   readonly #minCallUsd: number;
+  readonly #pacing: VerifyPacing;
 
   constructor(
     deps: VerifierHost["deps"],
@@ -357,6 +359,7 @@ class VerifyState implements VerifierHost {
     this.maxTurns = maxTurns;
     this.#budget = budget;
     this.#minCallUsd = minCallUsd(model);
+    this.#pacing = new VerifyPacing(model);
   }
 
   add(finding: Finding, fileChanged: boolean) {
@@ -373,7 +376,9 @@ class VerifyState implements VerifierHost {
 
   /** Next candidate to start. Try every candidate once before retrying inconclusive ones (skip out-of-budget repeats). */
   next(done: ReadonlySet<string>): CandidateState | undefined {
-    if (!this.#budget.unlimited && this.#budget.remainingUsd() < this.#minCallUsd - 1e-9) return undefined;
+    const remaining = this.#budget.remainingUsd();
+    if (remaining < this.#minCallUsd - 1e-9) return undefined;
+    if (!this.#pacing.allows(remaining, this.candidates.filter((c) => c.running).length)) return undefined;
     const ready = this.candidates.filter(
       (c) => !c.finding && !c.running && !c.outOfBudget && c.attempts < MAX_ATTEMPTS && !done.has(c.candidate.id),
     );
@@ -392,6 +397,7 @@ class VerifyState implements VerifierHost {
 
   endVerify(c: CandidateState, outcome: AgentOutcome): string {
     c.outOfBudget = outcome.status === "budget";
+    this.#pacing.observe(outcome);
     endAttempt(c, outcome);
     return "";
   }

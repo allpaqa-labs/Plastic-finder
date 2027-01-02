@@ -33,7 +33,7 @@ const REPORTS_PER_WAIT = 8;
 const REPORT_CHARS = 1_500;
 const clip = (text: string) => (text.length > REPORT_CHARS ? `${text.slice(0, REPORT_CHARS)}…(省略)` : text);
 
-/** Ask whether more budget can be added; return a message for the chief to continue, or undefined to stop. */
+/** Ask whether more budget can be added when the chief finishes with work left; return a message to continue, or undefined to stop. */
 export type Refill = (signal: AbortSignal) => Promise<string | undefined>;
 
 /** Manages chief/child relationships, per-lane concurrency limits, report delivery, and cancellation. Each lane gets its own `maxParallel` quota; the chief is excluded. */
@@ -53,7 +53,7 @@ export class Coordinator {
   /** Resolves whenever any child ends. */
   #news = Promise.withResolvers<void>();
 
-  /** `scan_finish` is rejected while `refuseFinish` returns a reason. `refill` is only prompted after all children have finished. */
+  /** `scan_finish` is rejected while `refuseFinish` returns a reason. `refill` is asked before accepting it. */
   constructor(
     deps: EngineDeps,
     options: { maxParallel: number; signal?: AbortSignal; startId?: number; refuseFinish?: () => string | undefined; refill?: Refill | undefined },
@@ -70,7 +70,7 @@ export class Coordinator {
   /** Run the chief; abort and await any remaining children before returning, regardless of how the chief exits. */
   async run(chief: ChildSpec): Promise<ScanResult> {
     const outcome = await runAgent(
-      { ...chief, id: "chief", tools: [...chief.tools, ...this.#chiefTools()], refill: this.#refill && ((signal) => this.#refillChief(signal)) },
+      { ...chief, id: "chief", tools: [...chief.tools, ...this.#chiefTools()] },
       this.#deps,
       this.#signal,
     );
@@ -81,18 +81,6 @@ export class Coordinator {
       chief: outcome,
       children: [...this.#children.values()].map((c) => c.outcome!),
     };
-  }
-
-  /** Wait for active children first so unused child budget returns to the root before asking the user for more funds. */
-  async #refillChief(signal: AbortSignal): Promise<string | undefined> {
-    const active = this.#active;
-    if (active.length > 0) {
-      await abortable(Promise.all(active.map((c) => c.done)), signal);
-      return "";
-    }
-    const more = await this.#refill!(signal);
-    const unread = this.#unread.length;
-    return more && unread > 0 ? `${more}\n未読の報告が${unread}件あります。agents_wait で受け取れます。` : more;
   }
 
   /**

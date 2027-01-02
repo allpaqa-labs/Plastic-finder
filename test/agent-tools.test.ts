@@ -319,6 +319,21 @@ test("予算: 80%到達後は未検証候補の検証を優先し、新規hunter
   assert.equal(state.dispatchable(b), true);
 });
 
+test("予算: 対話モードでは90%の枠も80%での切り上げもなく、終えると決めた後は新しく始めない", async () => {
+  const state = await makeState({ "a.ts": linesOf(100), "b.ts": linesOf(100) }, 1);
+  const { budget } = state.deps;
+  budget.setPauseHandler(async () => false);
+  const [a, b] = submit(state, [unit(["a.ts"]), unit(["b.ts"])]) as [ReturnType<typeof state.unit>, ReturnType<typeof state.unit>];
+  state.startUnit(a);
+  const c = state.candidate(state.addCandidate({ unitId: "u1", title: "bug", severity: "high", category: "c", file: "a.ts", startLine: 1, endLine: 1, description: "d" }));
+  (await budget.reserve(0.95, never, { capFraction: state.budgetReserve }))(0.95);
+  assert.deepEqual([state.budgetReserve, state.shouldWrapUpHunter(), state.dispatchable(b), state.verifiable(c)], [1, false, true, true]);
+  await assert.rejects(budget.reserve(0.1, never, { capFraction: state.budgetReserve }), /cost limit/);
+  assert.deepEqual([budget.pausable, state.dispatchable(b), state.verifiable(c), state.finishRefusal()], [false, false, false, undefined]);
+  state.addBudget(1);
+  assert.deepEqual([budget.pausable, state.dispatchable(b), state.verifiable(c)], [true, true, true]);
+});
+
 test("予算: 検証はサブエージェント枠が残っている限りすべて派遣でき、90%到達で止まる", async () => {
   const state = await makeState({ "a.ts": linesOf(100) }, 1);
   submit(state, [unit(["a.ts"])]);
@@ -429,6 +444,37 @@ const spendSubagentCap = async (budget: Budget, capFraction: number) => {
   const usd = budget.remainingUsd(capFraction);
   if (usd > 0) (await budget.reserve(usd, never, { capFraction }))(usd);
 };
+
+test("予算: 残りが少ないときは検証を同時に始めすぎず、報告のたびに続きを派遣でき、残したまま終了もさせない", async () => {
+  const model = new ScriptedModel(() => ({}), { prices: deepseekPrices() });
+  const typical = model.maxCostUsd(80_000, 32_000);
+  const state = await makeState({ "a.ts": "x\n".repeat(50) }, (typical * 2.5) / 0.9);
+  submit(state, [unit(["a.ts"])]);
+  const u = state.units.get("u1")!;
+  state.startUnit(u);
+  const reads = new ReadLog();
+  reads.add("a.ts", 1, 50);
+  state.endUnit(u, outcome("finished"), reads, true);
+  const [a, b, c] = [1, 2, 3].map((n) =>
+    state.candidate(state.addCandidate({ unitId: "u1", title: `t${n}`, severity: "high", category: "c", file: "a.ts", startLine: n, endLine: n, description: "d" })),
+  );
+  state.queueVerify(a!);
+  state.queueVerify(b!);
+  assert.equal(state.verifiable(c!), false);
+  assert.match(state.whyNotVerifiable(c!), /agents_wait/);
+  assert.equal(state.verifyCapacity().waitingBudget, 1);
+  assert.throws(() => state.queueVerify(c!), /同時に進めると/);
+  for (const x of [a!, b!]) {
+    state.startVerify(x);
+    state.beginVerify(x);
+    state.settle(x, null, { status: "ruled_out", reason: "r", runs: [] });
+  }
+  // A finished verifier frees its share, and its real (much lower) cost replaces the initial guess.
+  state.endVerify(a!, { ...outcome("finished"), costUsd: typical / 10 });
+  assert.equal(state.verifiable(c!), true);
+  state.endVerify(b!, outcome("finished"));
+  assert.match(state.finishRefusal() ?? "", /verifier_dispatch が必要な候補/);
+});
 
 test("足された予算で全体上限が上がり、残っている単位も候補も再開できる", async () => {
   const files = Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`f${i}.ts`, "x\n".repeat(50)]));

@@ -15,7 +15,7 @@ import { ScanState } from "../src/agents/state.ts";
 import { verifierSpec } from "../src/agents/verifier.ts";
 import { ProjectFiles, workspaceTools } from "../src/agents/workspace.ts";
 import { extractOutline, formatOutline } from "../src/analysis/outline.ts";
-import { parseClippyJson, parseGoVetOutput, parseOxlintJson, parseRuffJson, summarizeLint, TRIAGE_TIMEOUT_MS } from "../src/analysis/triage.ts";
+import { parseClippyJson, parseGoVetOutput, parseOxlintUnix, parseRuffJsonLines, runStaticTriage, summarizeLint, TRIAGE_TIMEOUT_MS } from "../src/analysis/triage.ts";
 import { loadConfig, resolveConnection } from "../src/cli/connection.ts";
 import { type CliContext, UsageError } from "../src/cli/context.ts";
 import { Credentials } from "../src/cli/credentials.ts";
@@ -32,7 +32,7 @@ import { ScriptedModel } from "../src/model/scripted.ts";
 import { type Message, ModelError } from "../src/model/types.ts";
 import { RunnerPool, Slots } from "../src/sandbox/index.ts";
 import { restoreTarget } from "../src/sandbox/machines.ts";
-import { cratePrefix, nativeCacheKeys, planNativeCacheEviction, wasmUnrunnablePaths } from "../src/sandbox/native.ts";
+import { cratePrefix, nativeCacheKeys, planNativeCacheEviction, warmCrate, wasmUnrunnablePaths } from "../src/sandbox/native.ts";
 import { startVerify } from "../src/verify-run.ts";
 import { judgeRepro } from "../src/verify/index.ts";
 import type { Trace } from "../src/verify/trace.ts";
@@ -303,14 +303,15 @@ test("RunnerPool と Slots.tryAcquire が先行起動VMを即座に払い出し�
 
 test("静的解析パーサ(Oxlint / Ruff / go vet / Clippy)と riskScore への反映", () => {
   const known = new Set(["src/a.ts", "app/b.py", "pkg/c.go", "core/src/d.rs"]);
-  const ox = parseOxlintJson(
-    JSON.stringify({ diagnostics: [{ filename: "./src/a.ts", code: "no-unused-vars", message: "unused", labels: [{ span: { line: 4 } }] }] }),
+  const ox = parseOxlintUnix(
+    "src/a.ts:4:5: Checking equality with NaN [always] false [Warning/eslint(use-isnan)]\nnode_modules/x.js:1:1: other [Warning/eslint(no-debugger)]\n\n2 problems\n",
     known,
   );
-  const rf = parseRuffJson(
-    JSON.stringify([{ filename: "/work/app/b.py", code: "F401", message: "unused import", location: { row: 2 } }]),
-    known,
-  );
+  assert.deepEqual(ox, [{ path: "src/a.ts", line: 4, tool: "oxlint", rule: "eslint(use-isnan)", message: "Checking equality with NaN [always] false" }]);
+  const ruffLine = JSON.stringify({ filename: "/work/app/b.py", code: "F821", message: "Undefined name `y`", location: { row: 2, column: 1 } });
+  // The output cap can drop the middle of the output, cutting lines in half.
+  const rf = parseRuffJsonLines(`${ruffLine}\n${ruffLine.slice(0, 40)}\n... dropped ...\n${ruffLine.slice(40)}\n`, known);
+  assert.deepEqual(rf, [{ path: "app/b.py", line: 2, tool: "ruff", rule: "F821", message: "Undefined name `y`" }]);
   const gv = parseGoVetOutput("pkg/c.go:12:5: unreachable code\n", known);
   const cl = parseClippyJson(
     `${JSON.stringify({ reason: "compiler-message", message: { level: "warning", code: { code: "clippy::unwrap_used" }, message: "used unwrap", spans: [{ file_name: "core/src/d.rs", line_start: 9, is_primary: true }] } })}\n`,
@@ -1240,7 +1241,9 @@ test("Wasm component 等の実行不能クレートは unrunnablePaths で verif
   );
   assert.equal(cratePrefix("/work/crates/wasm-tool/Cargo.toml"), "crates/wasm-tool/");
   assert.equal(cratePrefix("/work/Cargo.toml"), "");
-  const entries = wasmUnrunnablePaths(packages);
+  const files = ["Cargo.toml", "src/lib.rs", "crates/app-core/Cargo.toml", "crates/app-core/src/lib.rs", "crates/wasm-tool/Cargo.toml", "crates/wasm-tool/src/lib.rs"]
+    .map((path) => ({ path, bytes: 1, lines: 1 }));
+  const entries = wasmUnrunnablePaths(packages, files);
   assert.equal(entries.length, 2);
   assert.equal(entries[0]!.prefix, "crates/wasm-tool/");
   assert.equal(entries[0]!.language, "rust");
@@ -1257,6 +1260,12 @@ test("Wasm component 等の実行不能クレートは unrunnablePaths で verif
   assert.equal(cannotRunCandidate("crates/wasm-tool-extra/src/lib.rs", setup), undefined);
   assert.equal(cannotRunCandidate("crates/app-core/src/lib.rs", setup), undefined);
   assert.equal(cannotRunCandidate("crates/wasm-tool/build.js", setup), undefined);
+
+  // An unrunnable root crate covers only its own files, not the workspace members below it.
+  const root = { ...setup, unrunnablePaths: [entries[1]!] };
+  assert.match(cannotRunCandidate("src/lib.rs", root) ?? "", /root-wasm/);
+  assert.equal(cannotRunCandidate("crates/app-core/src/lib.rs", root), undefined);
+  assert.match(cannotRunCandidate("crates/wasm-tool/src/lib.rs", { ...setup, unrunnablePaths: entries.toReversed() }) ?? "", /wasm-tool/);
 
   // ScanState settles candidates under unrunnablePaths immediately without spawning a verifier.
   const { project } = fakeProject({
@@ -1351,4 +1360,72 @@ test("Wasm component 等の実行不能クレートは unrunnablePaths で verif
   assert.equal(modelCalls, 0);
   assert.equal(updated.findings[0]?.openReason, "could_not_run");
   assert.match(updated.findings[0]?.verdict.reason ?? "", /wasm-tool/);
+});
+
+test("クレートは、どのターゲットもコンパイルできないときだけ実行不能とする", async () => {
+  const lib = { name: "app", kind: ["lib"], src_path: "/work/src/lib.rs" };
+  const bin = (name: string) => ({ name, kind: ["bin"], src_path: `/work/src/bin/${name}.rs` });
+  const attempt = async (results: Record<string, "ok" | "error" | "timeout">, features?: Record<string, unknown>) => {
+    const tried: string[] = [];
+    const vm = {
+      exec: async (_: string, args: readonly string[]): Promise<ExecResult> => {
+        const target = args.includes("--lib") ? "lib" : args[args.indexOf("--bin") + 1]!;
+        tried.push(target);
+        const result = results[target]!;
+        return { code: result === "ok" ? 0 : result === "error" ? 101 : null, stdout: "", stderr: result === "error" ? `error: ${target} is broken` : "", timedOut: result === "timeout" };
+      },
+      writeFile: async () => {},
+      close: async () => {},
+    };
+    const targets = Object.keys(results).map((name) => (name === "lib" ? lib : bin(name)));
+    return { tried, ...(await warmCrate(vm, { name: "app", manifest_path: "/work/Cargo.toml", targets, ...(features && { features }) }, Date.now() + 60_000, never)) };
+  };
+  assert.deepEqual(await attempt({ lib: "ok", a: "ok" }), { tried: ["lib", "a"] });
+  // A failing library must not hide binaries that still compile.
+  assert.deepEqual(await attempt({ lib: "error", a: "ok" }), { tried: ["lib", "a"], problem: "error: lib is broken", partial: true });
+  assert.deepEqual(await attempt({ lib: "error", a: "error" }), { tried: ["lib", "a"], problem: "error: lib is broken", broken: "error: lib is broken" });
+  // Optional features may still make it compile, and a timeout proves nothing.
+  assert.equal((await attempt({ lib: "error" }, { extra: [] })).broken, undefined);
+  assert.equal((await attempt({ lib: "error", a: "timeout", b: "ok" })).broken, undefined);
+});
+
+test("静的解析は、道具と依存のある使い捨てのVMで動かし、必ず閉じる", async () => {
+  const files = ["a.ts", "b.py", "c.go", "go.mod", "src/d.rs"].map((path) => ({ path, bytes: 1, lines: 1 }));
+  const booted: unknown[] = [];
+  let open = 0;
+  const lint = (answer: (cmd: string) => Partial<ExecResult>) =>
+    runStaticTriage(
+      {
+        files,
+        newRunner: async (_, use): Promise<RunnerVm> => {
+          booted.push(use);
+          open++;
+          return {
+            exec: async (_command, args, options) => {
+              assert.equal(options?.cwd, "/work");
+              return { code: 1, stdout: "", stderr: "", timedOut: false, ...answer(args[1]!) };
+            },
+            writeFile: async () => {},
+            take: () => Promise.reject(new Error("unused")),
+            put: () => Promise.reject(new Error("unused")),
+            close: async () => void open--,
+          };
+        },
+      },
+      ["javascript", "python", "go", "rust"],
+      never,
+    );
+  const found = await lint((cmd) => {
+    if (cmd.includes("oxlint")) return { stdout: "a.ts:1:1: bad [Error/eslint(no-debugger)]\n" };
+    if (cmd.includes("ruff")) throw new Error("the VM died");
+    return { stderr: "# ex\nvet: c.go:2:3: undefined: x\n", timedOut: true, code: null }; // Printed before the timeout.
+  });
+  assert.deepEqual([...found], [
+    ["a.ts", { count: 1, samples: ["oxlint:eslint(no-debugger) L1 bad"] }],
+    ["c.go", { count: 1, samples: ["govet:govet L2 undefined: x"] }],
+  ]);
+  // No root Cargo.toml, so a large Rust build VM is not booted for nothing.
+  assert.deepEqual(booted, [{ language: "javascript", build: false }, { language: "python", build: false }, { language: "go", build: true }]);
+  assert.equal((await lint(() => ({ code: 127, stdout: "a.ts:1:1: bad [Error/x]\n" }))).size, 0);
+  assert.equal(open, 0);
 });
