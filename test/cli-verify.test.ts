@@ -165,6 +165,35 @@ test("調査IDを省くと、候補の残る最新の調査を選ぶ", async () 
   assert.match(s.state.out, /There are no candidates left to verify\.\n/);
 });
 
+test("--id と --severity で検証対象を絞り、無効な重大度は断る", async () => {
+  const s = setup();
+  assert.equal(await s.cli("verify", ID, "--yes", "--severity", "crit"), 2);
+  assert.match(s.state.err, /--severity must be a comma-separated list of critical, high, medium, low/);
+  assert.equal(await s.cli("verify", ID, "--yes", "--severity", "low"), 3);
+  assert.match(s.state.err, /1 candidate to verify/);
+  assert.match(s.state.err, /Verifying c2:/);
+  assert.doesNotMatch(s.state.err, /Verifying c1:|Verifying c3:/);
+  assert.match(s.state.out, /Ruled out: 1/);
+
+  const high = setup();
+  assert.equal(await high.cli("verify", ID, "--yes", "--severity", "HIGH"), 1);
+  assert.match(high.state.err, /2 candidates to verify/);
+  assert.match(high.state.err, /Verifying c1:/);
+  assert.match(high.state.err, /Verifying c3:/);
+  assert.doesNotMatch(high.state.err, /Verifying c2:/);
+
+  const ids = setup();
+  assert.equal(await ids.cli("verify", ID, "--yes", "--id", "c2, c3"), 3);
+  assert.match(ids.state.err, /2 candidates to verify/);
+  assert.match(ids.state.err, /Verifying c2:/);
+  assert.match(ids.state.err, /Verifying c3:/);
+  assert.doesNotMatch(ids.state.err, /Verifying c1:/);
+
+  const none = setup();
+  assert.equal(await none.cli("verify", ID, "--yes", "--id", "c9"), 0);
+  assert.match(none.state.out, /There are no matching unverified candidates in run/);
+});
+
 test("始められない理由は2で伝え、何も変えない", async () => {
   const s = setup();
   for (const [argv, reason] of [

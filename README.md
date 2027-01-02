@@ -102,7 +102,7 @@ Run `npm run plastic -- --help` for the full list of options and exit codes.
 | `--prices cacheHit=N,cacheMiss=N,output=N` | Price per 1M tokens in USD |
 | `--allow-internet` | Allow public internet access inside sandbox VMs for this run |
 | `--id c1,c2` | Verify specific candidate IDs only (`verify`) |
-| `--severity high,crit` | Verify candidates matching specific severities (`verify`) |
+| `--severity high,critical` | Verify candidates matching specific severities (`verify`) |
 | `--format FMT` | Report output format: `md`, `json`, `sarif`, or `html` (`runs`: `plain`, `json`) |
 | `--plain` | Plain text output without launching the full-screen UI (automatic when piped) |
 | `--yes` | Grant one-run consent to send code to the configured endpoint |
