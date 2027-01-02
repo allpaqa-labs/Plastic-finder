@@ -56,6 +56,15 @@ export interface ExcludedPath {
 
 export type Language = "javascript" | "python" | "rust" | "go";
 
+export interface UnrunnablePath {
+  /** Directory prefix relative to the target root ("" for root, otherwise ending with "/"). */
+  prefix: string;
+  /** Human-readable reason candidates under this path cannot be compiled or run. */
+  reason: string;
+  /** Optional language scope so multi-language repos only skip matching files. */
+  language?: Language;
+}
+
 export interface SetupStatus {
   languages: Language[];
   /** Whether dependencies were fetched. Static investigation continues even when false. */
@@ -65,6 +74,8 @@ export interface SetupStatus {
   limits?: string[];
   /** Languages whose setup or compilation failed. Used to avoid spawning verifiers that cannot run. */
   failedLanguages?: Language[];
+  /** Path prefixes (e.g. Wasm component crates or non-compiling crates) that cannot be compiled/run here. */
+  unrunnablePaths?: UnrunnablePath[];
 }
 
 export interface RunnerUse {
@@ -94,7 +105,11 @@ export interface FileMetrics {
   complexity: number;
   /** Number of files in the target that import this file. */
   importedBy: number;
+  /** Up to 10 non-test files in the target that import this file. */
+  importedByFiles?: string[];
   hasTest: boolean;
+  /** Up to 5 test files that import this file or share its stem. */
+  testFiles?: string[];
   isTest: boolean;
   /** Indicators of proximity to high-impact boundaries such as external input or authentication. */
   signals: Array<"input" | "auth" | "database" | "filesystem" | "process" | "network">;

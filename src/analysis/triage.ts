@@ -11,7 +11,13 @@ export interface LintFinding {
   message: string;
 }
 
-const TRIAGE_TIMEOUT_MS = 15_000;
+/** Per-language static triage timeout: fast linters (Oxlint/Ruff) get 15s, compiled analyzers (go vet/Clippy) get longer. */
+export const TRIAGE_TIMEOUT_MS: Readonly<Record<Language, number>> = {
+  javascript: 15_000,
+  python: 15_000,
+  go: 45_000,
+  rust: 60_000,
+};
 const MAX_SAMPLES_PER_FILE = 3;
 
 const normalizePath = (raw: string): string => raw.replace(/^\/work\//, "").replace(/^(\.\/)+/, "");
@@ -163,7 +169,7 @@ export async function runStaticTriage(
   const batches = await Promise.all(
     targets.map(async (spec) => {
       try {
-        const res = await project.workspace.exec("sh", ["-c", spec.cmd], { signal, timeoutMs: TRIAGE_TIMEOUT_MS });
+        const res = await project.workspace.exec("sh", ["-c", spec.cmd], { signal, timeoutMs: TRIAGE_TIMEOUT_MS[spec.language] });
         if (res.timedOut || res.code === 127) return [];
         return spec.parse(res.stdout, res.stderr, known);
       } catch {

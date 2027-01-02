@@ -97,7 +97,7 @@ export const FIRST_RUN = 1;
 /** Rows shown above the past runs list (current folder, blank line, section heading). */
 export const RUNS_AT = 3;
 
-/** Body of the start screen. Clears selection while typing (Enter submits the input) and hides while choosing budget/consent. */
+/** Body of the start screen. Clears selection while typing (Enter submits the input) and hides while choosing options/consent. */
 export function startLines(s: State, w: number, h: number): string[] {
   if (s.choosing) return [];
   const { look, runs } = s;

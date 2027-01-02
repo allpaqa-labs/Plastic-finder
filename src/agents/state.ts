@@ -192,6 +192,7 @@ export function conclude(
 export interface VerifierHost {
   readonly deps: Pick<StateDeps, "project" | "judge">;
   readonly files: ProjectFiles;
+  readonly metrics?: ReadonlyMap<string, FileMetrics>;
   readonly overview: string;
   readonly mode?: ScanMode;
   /** Worker effort for this scan or verification pass. */
@@ -758,12 +759,14 @@ export class ScanState implements VerifierHost {
   verifyCapacity(): { dispatchable: number; running: number; waitingBudget: number; fundsUsd: number } {
     const all = [...this.candidates.values()];
     const running = all.filter((c) => c.running).length;
-    const unverified = all.filter((c) => !c.finding && !c.running && c.attempts < this.maxAttempts && !this.cannotRunReason(c));
-    const canStart = this.canDispatchSubagent();
+    const dispatchable = all.filter((c) => this.verifiable(c)).length;
+    const waitingBudget = all.filter(
+      (c) => !c.finding && !c.running && !this.cannotRunReason(c) && (c.outOfBudget || (c.attempts < this.maxAttempts && !this.canDispatchSubagent())),
+    ).length;
     return {
-      dispatchable: canStart ? unverified.length : 0,
+      dispatchable,
       running,
-      waitingBudget: canStart ? 0 : unverified.length,
+      waitingBudget,
       fundsUsd: this.deps.budget.remainingUsd(SUBAGENT_RESERVE),
     };
   }
@@ -878,14 +881,6 @@ export class ScanState implements VerifierHost {
     ].join("\n");
   }
 
-  /** Work that can progress if more budget is added; empty before planning, undefined when nothing remains. */
-  #fundable(): { units: UnitState[]; candidates: CandidateState[] } | undefined {
-    const retry = (x: UnitState | CandidateState) => x.attempts < this.maxAttempts || x.outOfBudget;
-    const units = [...this.units.values()].filter((u) => !u.queued && (u.status === "pending" || u.status === "incomplete") && retry(u));
-    const candidates = [...this.candidates.values()].filter((c) => !c.finding && !c.running && !this.cannotRunReason(c) && retry(c));
-    return this.plan && units.length + candidates.length === 0 ? undefined : { units, candidates };
-  }
-
   /** Count of units and candidates that could resume if extra budget is supplied (including running/parked ones). */
   get waiting(): { units: number; candidates: number } | undefined {
     if (this.deps.budget.unlimited) return undefined;
@@ -895,19 +890,15 @@ export class ScanState implements VerifierHost {
     return this.plan && units.length + candidates.length === 0 ? undefined : { units: units.length, candidates: candidates.length };
   }
 
-  /** Raises the global budget limit while idle and re-opens out-of-budget items for retry. */
+  /** Raises the global budget limit and re-opens out-of-budget items for retry. */
   addBudget(extraUsd: number): string {
     const { budget } = this.deps;
-    const { units, candidates } = this.#fundable() ?? { units: [], candidates: [] };
     budget.raise(extraUsd);
-    const reopen = (x: UnitState | CandidateState) => {
-      if (x.outOfBudget) {
-        x.attempts = Math.min(x.attempts, this.maxAttempts - 1);
-        x.outOfBudget = false;
-      }
-    };
-    for (const u of units) reopen(u);
-    for (const c of candidates) reopen(c);
+    for (const x of [...this.units.values(), ...this.candidates.values()]) {
+      if (!x.outOfBudget) continue;
+      x.attempts = Math.min(x.attempts, this.maxAttempts - 1);
+      x.outOfBudget = false;
+    }
     return [
       `利用者が予算を $${extraUsd.toFixed(2)} 足し、費用の上限は合計 $${budget.limitUsd.toFixed(2)} になりました。上限が近いという前の知らせと、それに伴う指示は取り消します。調査を続けてください。`,
       this.plan ? (this.#startable() ?? "いま派遣できるものはありません。coverage_status で確かめてください。") : `${NO_PLAN}作業単位は${this.maxUnits}個までです。`,

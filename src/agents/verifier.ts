@@ -185,6 +185,11 @@ export function verifierSpec(state: VerifierHost, c: CandidateState, budget: Bud
     `場所: ${showPath(candidate.file)}:${candidate.startLine}-${candidate.endLine}`,
     `説明:\n${candidate.description}`,
   ].join("\n");
+  const metrics = state.metrics?.get(candidate.file);
+  const related = [
+    ...(metrics?.importedByFiles?.length ? [`主な呼び出し元: ${metrics.importedByFiles.map(showPath).join(", ")}`] : []),
+    ...(metrics?.testFiles?.length ? [`対応するテスト: ${metrics.testFiles.map(showPath).join(", ")}`] : []),
+  ];
   const modeProfile = SCAN_MODES[normalizeScanMode(state.mode)];
   return {
     role: "verifier",
@@ -195,6 +200,7 @@ export function verifierSpec(state: VerifierHost, c: CandidateState, budget: Bud
       `# 環境\n${setupNotes(state.deps.project.setup)}\n${runnerNotes(state.deps.project.setup)}`,
       overviewSection(state),
       `# 確かめる候補 ${candidate.id}\n${untrusted(record)}`,
+      ...(related.length > 0 ? [`# 関連ファイル(参照先の手がかり)\n${untrusted(related.join("\n"))}`] : []),
       ...(c.fileChanged
         ? [
             `# 行番号の注意\n候補を登録した後で ${showPath(candidate.file)} の内容が変わった。候補の行番号は古い版のもので、ずれているかもしれない。説明に当たるコードを、いまのファイルから探す。ruled_out で閉じるには、いまのファイル全体(${state.files.get(candidate.file).lines}行)を read_file で読む必要がある。`,
