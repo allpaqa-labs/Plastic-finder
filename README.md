@@ -56,14 +56,17 @@ On first launch, a setup dialog prompts you to choose an AI provider and enter y
 ### Direct CLI Usage
 
 ```bash
-# Scan a local directory with a $1 budget
+# Scan a local directory (unlimited by default)
+npm run plastic -- scan ../my-app
+
+# Scan with an optional $1 global budget cap
 npm run plastic -- scan ../my-app --budget 1
 
-# Run a deep scan with a $5 budget
+# Run a deep scan with an optional $5 budget cap
 npm run plastic -- scan ../my-app --mode deep --budget 5
 
 # Scan a public GitHub repository (supports branches, tags, /tree/..., and /commit/...)
-npm run plastic -- scan https://github.com/owner/repo --budget 1
+npm run plastic -- scan https://github.com/owner/repo
 
 # Resume an interrupted or stopped scan
 npm run plastic -- resume
@@ -88,7 +91,8 @@ Run `npm run plastic -- --help` for the full list of options and exit codes.
 
 | Option | Description |
 |---|---|
-| `--budget USD` | Hard cost limit in USD (default: `1`) |
+| `--budget USD` | Optional global cost limit in USD (unlimited when omitted) |
+| `--max-turns N` | Optional maximum turns per worker agent (default depends on mode) |
 | `--mode LEVEL` | Scan depth: `quick`, `standard` (default), or `deep` |
 | `--effort LEVEL` | Worker reasoning: `auto` (default), `medium`, `high`, or `max`. Resume and verify reuse the run's choice unless this flag is set |
 | `--parallel N` | Max concurrent hunters and verifiers, separately (`1–16`, default: `6`) |

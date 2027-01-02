@@ -21,8 +21,9 @@ verify checks only the candidates that a finished scan left unverified, in order
 Use --id or --severity to verify specific candidates only.
 
 Options for scan, resume, and verify (--out is for scan and resume; --id and --severity are for verify only):
-  --budget USD          Cost limit in dollars. Default 1
+  --budget USD          Optional cost limit in dollars (unlimited when omitted)
   --parallel N          Number of agents that look for bugs at once (1-16). Default 6.
+  --max-turns N         Optional maximum turns per worker agent (default depends on mode)
   --out DIR             Also write the report to this folder (outside the target)
   --id c1,c2            Verify only the specified candidate IDs (verify only)
   --severity high,critical

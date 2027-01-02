@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { Budget } from "../engine/budget.ts";
 import type { ChildSpec, Coordinator } from "../engine/coordinator.ts";
 import { defineTool, ToolFailure } from "../engine/tools.ts";
 import { overviewTools, setupNotes } from "./common.ts";
@@ -40,8 +39,8 @@ plan_submit の作り方:
 - files には相対パスを書く。"src/api/" のように "/" で終えると、その下の全ファイルになる。フォルダで書けば短く済み、漏れにくい。
 - 自動生成物、ロックファイル、画像の定義、文章などは exclusions に理由付きで入れる。"docs/" や "*.svg" も使える。
 - 単位の数は、作業の条件にある目安に合わせる。関係の薄い小さなファイルも、近いもの同士でまとめる。
-- riskWeight は0から10。規模、複雑さ、読み込まれている数、テストの有無、目印(input, auth, database など)から決める。0でも最低限の予算は配られる。
-- 例: {"units":[{"title":"API input","files":["src/api/","src/validate.ts"],"lens":"Input validation and authorization","riskWeight":8,"reason":"Handles external input and has no tests"}],"exclusions":[{"path":"package-lock.json","reason":"Auto-generated lock file"}],"rationale":"Weighted by closeness to external input"}
+- riskWeight は0から10。規模、複雑さ、読み込まれている数、テストの有無、目印(input, auth, database など)から決める。大きい単位から先に調査する。
+- 例: {"units":[{"title":"API input","files":["src/api/","src/validate.ts"],"lens":"Input validation and authorization","riskWeight":8,"reason":"Handles external input and has no tests"}],"exclusions":[{"path":"package-lock.json","reason":"Auto-generated lock file"}],"rationale":"Prioritized by closeness to external input"}
 
 規則:
 - 予算、並列数、確定の判定はプログラムが管理し、変更できない。hunter や verifier の主張だけでは確定しない。
@@ -85,7 +84,7 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
     subject: "",
     system: system(),
     task: [
-      `# 調査の条件\n対象: ${project.files.length}ファイル、${lines}行。予算: $${budget.limitUsd.toFixed(2)}。深度: ${state.mode}。作業者の推論: ${state.workerEffort}。\n作業単位の数の目安: ${state.suggestedUnits}個前後(上限${state.maxUnits}個)。単位を細かくするほど、同じ予算で読める量は減る。${state.budgetWarning ? `\n注意: ${state.budgetWarning}単位は大きめにまとめ、重要な領域の riskWeight を上げること。` : ""}`,
+      `# 調査の条件\n対象: ${project.files.length}ファイル、${lines}行。予算: ${budget.unlimited ? "上限なし" : `$${budget.limitUsd.toFixed(2)}`}。深度: ${state.mode}。作業者の推論: ${state.workerEffort}。\n作業単位の数の目安: ${state.suggestedUnits}個前後(上限${state.maxUnits}個)。単位を細かくするほど、重複読み込みが増えて効率が下がる。`,
       ...modeLines,
       `# 環境\n${setupNotes(project.setup)}`,
       ...resumeLines,
@@ -137,12 +136,11 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
         }),
         execute: ({ units, exclusions = [], rationale }) => {
           const accepted = state.submitPlan({ units, exclusions, rationale });
-          const warning = state.budgetWarning ? `\n注意: ${state.budgetWarning}重みの大きい単位から始めます。` : "";
           const ignored =
             state.lastIgnoredExclusions.length > 0
               ? `\n補足: 該当ファイルがなかった除外パターンは無視しました: ${state.lastIgnoredExclusions.join(", ")}`
               : "";
-          return `計画を受け付けました。unit_dispatch で派遣してください。\n${unitList(accepted)}${warning}${ignored}`;
+          return `計画を受け付けました。unit_dispatch で派遣してください。\n${unitList(accepted)}${ignored}`;
         },
       }),
       defineTool({
@@ -181,7 +179,7 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
             units,
             (u) => u.unit.id,
             (u) => state.dispatchable(u),
-            (u) => `状態は${u.status}、試行${u.attempts}回(上限${state.maxAttempts}回)。未完了なら予算が足りない`,
+            (u) => state.whyNotDispatchable(u),
             (u) => {
               u.effort = level;
               return dispatchHunter(state, coordinator(), u);
@@ -219,19 +217,17 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
               (c) => state.verifiable(c),
               (c) => state.whyNotVerifiable(c),
               (c) => {
-                // Defer carving the budget until execution actually starts in startVerify so running verifiers can borrow while this candidate waits in the queue.
                 c.effort = level;
                 state.queueVerify(c);
-                let allowance: Budget | undefined;
                 const start = () => {
-                  allowance = state.startVerify(c);
+                  const sharedBudget = state.startVerify(c);
                   state.beginVerify(c);
-                  return verifierSpec(state, c, allowance);
+                  return verifierSpec(state, c, sharedBudget);
                 };
                 return coordinator().spawn(
                   `verifier ${c.candidate.id}`,
                   start,
-                  (outcome) => state.endVerify(c, outcome, allowance),
+                  (outcome) => state.endVerify(c, outcome),
                   "verify",
                   severityRank(c.candidate.severity),
                 );
@@ -268,19 +264,23 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
           const count = (status: string) => unfinishedFirst.filter((u) => u.status === status).length;
           const vcap = state.verifyCapacity();
           const { text, next } = page(rows, offset, 200);
+          const costText = budget.unlimited
+            ? `$${budget.spentUsd.toFixed(3)} (上限なし)`
+            : `$${budget.spentUsd.toFixed(3)} / $${budget.limitUsd.toFixed(2)}`;
           return [
-            `単位: done ${count("done")}、running ${count("running")}、pending ${count("pending")}、incomplete ${count("incomplete")}。検証枠: 派遣可能 ${vcap.dispatchable}件 / 検証中 ${vcap.running}件 / 予算待ち ${vcap.waitingBudget}件 (検証残高 $${vcap.fundsUsd.toFixed(3)})。費用: $${budget.spentUsd.toFixed(3)} / $${budget.limitUsd.toFixed(2)}`,
+            `単位: done ${count("done")}、running ${count("running")}、pending ${count("pending")}、incomplete ${count("incomplete")}。検証: 派遣可能 ${vcap.dispatchable}件 / 検証中 ${vcap.running}件 / 予算待ち ${vcap.waitingBudget}件。費用: ${costText}`,
             untrusted(text || "計画も候補もまだありません。"),
             next === null ? "" : `続きは offset=${next}`,
           ].join("\n");
         },
       }),
     ],
-    budget: state.reserve,
+    budget: state.deps.budget,
+    budgetReserve: 1,
     // Chief stays at the vendor's literal high in every mode and phase.
     intensity: CHIEF_INTENSITY,
     maxTokens: 16_000,
-    maxTurns: 200,
+    maxTurns: state.maxTurns ? Math.max(200, state.maxTurns * 4) : Math.min(600, Math.max(200, state.suggestedUnits * 6)),
     wrapUp:
       "自分で読む調査はやめ、残りを片付けてください。計画がまだなら今ある情報で plan_submit、未着手の単位は unit_dispatch、未検証の候補は verifier_dispatch でまとめて派遣し、agents_wait で受け取ってから scan_finish を呼んでください。",
   };
@@ -290,11 +290,8 @@ export function chiefSpec(state: ScanState, coordinator: () => Coordinator): Chi
     const limit = s.modeProfile.maxMappers;
     return (input: { area: string; question: string; effort?: Intensity }) => {
       if (count >= limit) throw new ToolFailure(`mapperは${limit}人までです。`);
-      const allowance = s.startMapper();
-      const id = c().spawn(`mapper ${clip(input.area, 100)}`, mapperSpec(s, input, allowance), () => {
-        allowance.close();
-        return undefined;
-      });
+      const sharedBudget = s.startMapper();
+      const id = c().spawn(`mapper ${clip(input.area, 100)}`, mapperSpec(s, input, sharedBudget), () => undefined);
       count++;
       progress(`Dispatched mapper: ${cap(input.area, 100)}`);
       return `${id} を派遣しました。agents_wait で報告を受け取ってください。`;

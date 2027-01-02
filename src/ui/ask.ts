@@ -1,5 +1,5 @@
 // Pre-flight wizard prompting for model, scan depth, budget limit, and code-upload consent before starting a scan or verification.
-import { DEFAULT_SCAN_MODE, normalizeScanMode, SCAN_MODES } from "../agents/mode.ts";
+import { DEFAULT_SCAN_MODE, normalizeScanMode } from "../agents/mode.ts";
 import type { ScanMode } from "../contracts.ts";
 import { DEFAULT_WORKER_EFFORT, normalizeWorkerEffort, type WorkerEffort } from "../model/intensity.ts";
 import { many, t, type Text } from "../i18n/index.ts";
@@ -65,7 +65,7 @@ export interface Ask {
   error?: string | undefined;
 }
 
-const BUDGETS = { verify: [0.25, 0.5, 1, 2], scan: [1, 5, 10, 50], resume: [1, 5, 10, 50] };
+const BUDGETS = { verify: [Infinity, 0.25, 0.5, 1, 2], scan: [Infinity, 1, 5, 10, 50], resume: [Infinity, 1, 5, 10, 50] };
 /** Measured per-candidate average using DeepSeek V4.1 Flash; actual cost varies by model. */
 const AVERAGE_USD = 0.018;
 const clamp = (n: number, size: number) => Math.max(0, Math.min(size - 1, n));
@@ -145,11 +145,10 @@ export const askBudget = (
   options?: { mode?: ScanMode | undefined; effort?: WorkerEffort | undefined; models?: ModelMenu | undefined },
 ): Ask => {
   const mode = options?.mode;
-  const row = plan.kind === "scan" && mode ? clamp(SCAN_MODES[mode].defaultBudgetIndex, BUDGETS.scan.length) : 0;
   return {
     plan,
     step: "budget",
-    row,
+    row: 0,
     budgetUsd: 0,
     steps,
     ...(mode && { mode }),
@@ -390,7 +389,7 @@ export function askPrompt(look: Look, ask: Ask, w: number, h: number): { lines: 
         header(title),
         ...whereLine(true),
         "",
-        ...numbered(BUDGETS[plan.kind].map(usd)),
+        ...numbered(BUDGETS[plan.kind].map((b) => (Number.isFinite(b) ? usd(b) : t("No limit")))),
         "",
         ...wrap(t("The scan pauses when it is used up. You can add more then."), inner).map(dim),
       ], w),
@@ -408,7 +407,11 @@ export function askPrompt(look: Look, ask: Ask, w: number, h: number): { lines: 
         i === 0 ? spread(strong(l), dim("esc"), inner) : strong(l),
       ),
       "",
-      ...numbered(BUDGETS.verify.map((b) => `${pad(usd(b), 8)}${dim(estimate(b))}`)),
+      ...numbered(
+        BUDGETS.verify.map((b) =>
+          Number.isFinite(b) ? `${pad(usd(b), 10)}${dim(estimate(b))}` : `${pad(t("No limit"), 10)}${dim(t("all {0}", many(left, "candidate")))}`,
+        ),
+      ),
       "",
       ...wrap(t("These are estimates from an average of ${0} each. Other models differ.", AVERAGE_USD), inner).map(dim),
     ], w),

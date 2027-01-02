@@ -40,7 +40,7 @@ test("設定は保存した内容で読め、未知のキーや壊れたJSONも�
   const home = mkdtempSync(join(tmpdir(), "plastic-i18n-"));
   try {
     assert.deepEqual(loadSettings(home), DEFAULT_SETTINGS);
-    const custom = { allowInternet: true, animations: false, mouse: false, scrollSpeed: 7, shortcutHints: false, scanMode: "quick" as const, workerEffort: "high" as const };
+    const custom = { allowInternet: true, animations: false, mouse: false, scrollSpeed: 7, shortcutHints: false, scanMode: "quick" as const, workerEffort: "high" as const, defaultBudgetUsd: 5 };
     saveSettings(home, custom);
     assert.deepEqual(loadSettings(home), custom);
     const file = join(home, "settings.json");

@@ -10,7 +10,7 @@ import { z } from "zod";
 import { runnerNotes } from "../src/agents/common.ts";
 import { ReadLog } from "../src/agents/coverage.ts";
 import { renderProfile, riskScore } from "../src/agents/profile.ts";
-import { ScanState, verifyUsd } from "../src/agents/state.ts";
+import { ScanState } from "../src/agents/state.ts";
 import { ProjectFiles, workspaceTools } from "../src/agents/workspace.ts";
 import { extractOutline, formatOutline } from "../src/analysis/outline.ts";
 import { parseClippyJson, parseGoVetOutput, parseOxlintJson, parseRuffJson, summarizeLint } from "../src/analysis/triage.ts";
@@ -622,8 +622,10 @@ test("RunStore.reopenRun は停止した実行を再開可能にし、TUI の /r
       agree: () => {},
     };
     const opened = createState(source, { NO_COLOR: "1" }, "r1");
-    const choosing = resumeScan(opened);
-    assert.equal(choosing.choosing?.plan.kind, "resume");
+    // Without explicit budget, /resume starts immediately using the default budget (unlimited)
+    const resumedDefault = resumeScan(opened);
+    assert.equal(resumedDefault.live?.kind, "scan");
+    assert.equal(resumedDefault.live?.limitUsd, Infinity);
     const started = resumeScan(opened, 1);
     assert.equal(started.live?.kind, "scan");
     assert.equal(started.live?.kind === "scan" ? started.live.resumeRunId : undefined, "r1");
@@ -639,14 +641,10 @@ test("RunStore.reopenRun は停止した実行を再開可能にし、TUI の /r
   }
 });
 
-test("runnerNotes は Rust/Go で python VM にツールチェーンがないことを明記し、verifyUsd は十分な検証枠を確保する", () => {
+test("runnerNotes は Rust/Go で python VM にツールチェーンがないことを明記する", () => {
   const notes = runnerNotes({ languages: ["javascript", "python", "rust"], ready: true, notes: [] });
   assert.match(notes, /python や javascript のVMには cargo/);
   assert.match(notes, /\/work にはそのまま存在/);
-  const model = new ScriptedModel(() => ({ text: "" }), {
-    prices: { cost: () => 0, max: (i, o) => (i * 0.5 + o * 2) / 1_000_000 },
-  });
-  assert.ok(verifyUsd(model) > model.maxCostUsd(40_000, 24_000));
 });
 
 test("list_files は除外フォルダの中身・近いファイル・親配下のフォルダを案内し、search は include の分割例を示す", async () => {
@@ -1041,9 +1039,9 @@ test("dispatchable は全体の実残高(cashUsd)が足りない端数では fal
     exclusions: [],
     rationale: "r",
   });
-  // Make u1 overrun its estimate so global cashUsd drops below u2.needUsd
+  // Make u1 spend up to the 90% subagent reserve so u2 cannot start
   const b1 = state.startUnit(u1!);
-  const settle = await b1.reserve(0.03, never, 0.03);
+  const settle = await b1.reserve(0.03, never, { capFraction: state.budgetReserve });
   settle(0.09);
   assert.equal(state.dispatchable(u2!), false);
 });
@@ -1151,15 +1149,14 @@ test("queueVerify は待機中の検証で予算をロックせず、実行中�
     cost: { limitUsd: 1, spentUsd: 0.2 },
     models: [],
   });
-  // On resume, a larger verification reserve (~1/3 ≈ $0.33) is allocated than the default 15% ($0.15)
-  assert.ok(state.verifyCapacity().fundsUsd >= 0.3, String(state.verifyCapacity().fundsUsd));
+  // Under Strix-style global budget, verifiers share the full 90% subagent reserve without small per-candidate slices
+  assert.ok(state.verifyCapacity().fundsUsd >= 0.89, String(state.verifyCapacity().fundsUsd));
 
   const c1 = state.candidate("c1");
   const c2 = state.candidate("c2");
   state.queueVerify(c1);
   state.queueVerify(c2);
-  // Starting c1 can borrow past its initial slice because queued c2 has not locked its budget yet
   const b1 = state.startVerify(c1);
-  const initialLimit = b1.limitUsd;
-  assert.ok(b1.availableUsd > initialLimit * 2, `${initialLimit} vs ${b1.availableUsd}`);
+  assert.equal(b1, state.deps.budget);
+  assert.ok(b1.remainingUsd(state.budgetReserve) >= 0.89);
 });

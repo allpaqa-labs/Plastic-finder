@@ -67,7 +67,8 @@ export function openStore(dbPath: string): RunStore {
 
   return {
     createRun(run) {
-      insertRun.run(run.id, run.target, run.startedAt, run.limitUsd);
+      const dbLimit = run.limitUsd !== null && Number.isFinite(run.limitUsd) ? run.limitUsd : 0;
+      insertRun.run(run.id, run.target, run.startedAt, dbLimit);
     },
     appendEvent(runId, event) {
       insertEvent.run(runId, new Date().toISOString(), JSON.stringify(event));
@@ -119,7 +120,8 @@ export function openStore(dbPath: string): RunStore {
       });
     },
     reopenRun(runId, limitUsd = 0) {
-      reopenRunRow.run(limitUsd, limitUsd, runId);
+      const dbLimit = limitUsd !== null && Number.isFinite(limitUsd) ? limitUsd : 0;
+      reopenRunRow.run(dbLimit, dbLimit, runId);
     },
     // Scan prior agent_started events so resumed runs pick sequence numbers after any existing agent-N IDs.
     nextAgentSeq(runId) {

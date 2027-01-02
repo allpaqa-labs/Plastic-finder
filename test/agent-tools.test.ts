@@ -235,7 +235,8 @@ test("計画の変更: 一度始めたファイルは除外できず、別の単
   const state = await makeState({ "auth.ts": linesOf(10), "b.ts": linesOf(90) });
   const [auth] = submit(state, [unit(["auth.ts"]), unit(["b.ts"])]);
   state.queueUnit(auth!);
-  state.endUnit(auth!, outcome("filtered"), new ReadLog(), state.startUnit(auth!));
+  state.startUnit(auth!);
+  state.endUnit(auth!, outcome("filtered"), new ReadLog(), true);
   const revise = (units: UnitInput[], exclusions: ExclusionInput[]) =>
     state.revisePlan({ replace: ["u1"], units, exclusions, reason: "変更" });
   assert.throws(() => revise([], [{ path: "auth.ts", reason: "完了できなかったため" }]), /一度調査を始めた[\s\S]*auth\.ts/);
@@ -260,119 +261,105 @@ test("計画の変更: 置き換えでも漏れを許さず、完了や実行中
   assert.throws(() => revise(["u2"], [unit(["a.ts"])]), /running/);
 });
 
-test("予算: どの単位にも額が付き、重みの大きい単位に多く配り、並列に派遣しても枠を超えない", async () => {
-  const contents = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`${i}.ts`, linesOf(100)]));
-  // Default standard mode (40% even share / 35% risk-weighted share = 7.5 total).
-  const state = await makeState(contents, 10);
-  const units = submit(state, Object.keys(contents).map((f, i) => unit([f], i === 0 ? 10 : 0)));
-  const budgets = units.map((u) => state.startUnit(u));
-  assert.ok(budgets.every((b) => b.limitUsd >= state.minAgentUsd));
-  assert.ok(Math.abs(budgets[0]!.limitUsd - (0.4 + 3.5)) < 1e-6, String(budgets[0]!.limitUsd));
-  assert.ok(Math.abs(budgets.reduce((sum, b) => sum + b.limitUsd, 0) - 7.5) < 1e-6);
-  // Even if all units spend up to their limit concurrently, verifier and chief reserves remain untouched.
-  await Promise.all(budgets.map(async (b) => (await b.reserve(b.limitUsd, never))(b.limitUsd)));
-  assert.ok(Math.abs(state.deps.budget.spentUsd - 7.5) < 1e-6);
-  assert.ok(Math.abs(state.reserve.freeUsd - 1) < 1e-6);
+test("予算: 無制限のときは全単位・全候補を制限なく派遣でき、上限ありのときは90%でサブエージェントを止めてchief枠を残す", async () => {
+  const contents = Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`${i}.ts`, linesOf(100)]));
+  // Unlimited global budget: every unit and candidate can be dispatched freely.
+  const unlimited = await makeState(contents, Infinity);
+  const unlimitedUnits = submit(unlimited, Object.keys(contents).map((f) => unit([f])));
+  assert.equal(unlimited.deps.budget.unlimited, true);
+  assert.ok(unlimitedUnits.every((u) => unlimited.dispatchable(u)));
 
-  // deep (50% even / 25% risk) and quick (25% even / 45% risk) shift how heavily risk weight drives allocation.
-  const deep = await makeState(contents, 10, fakeProfile, "deep");
-  const deepBudgets = submit(deep, Object.keys(contents).map((f, i) => unit([f], i === 0 ? 10 : 0))).map((u) => deep.startUnit(u));
-  assert.ok(Math.abs(deepBudgets[0]!.limitUsd - (0.5 + 2.5)) < 1e-6, String(deepBudgets[0]!.limitUsd));
-  const quick = await makeState(contents, 10, fakeProfile, "quick");
-  const quickBudgets = submit(quick, Object.keys(contents).map((f, i) => unit([f], i === 0 ? 10 : 0))).map((u) => quick.startUnit(u));
-  assert.ok(Math.abs(quickBudgets[0]!.limitUsd - (0.25 + 4.5)) < 1e-6, String(quickBudgets[0]!.limitUsd));
+  // Finite global budget: subagents share the global budget up to 90%, leaving 10% for chief wrap-up.
+  const state = await makeState(contents, 1);
+  const units = submit(state, Object.keys(contents).map((f) => unit([f])));
+  const b0 = state.startUnit(units[0]!);
+  assert.equal(b0, state.deps.budget);
+  (await b0.reserve(0.89, never, { capFraction: state.budgetReserve }))(0.89);
+  assert.equal(state.canDispatchSubagent(), true);
+  (await b0.reserve(0.009, never, { capFraction: state.budgetReserve }))(0.009);
+  assert.equal(state.canDispatchSubagent(), false);
+  assert.equal(state.dispatchable(units[1]!), false);
+  // Chief still has 10% reserve headroom (capFraction = 1).
+  (await state.deps.budget.reserve(0.09, never))(0.09);
+  assert.ok(state.deps.budget.spentUsd <= 1 + 1e-9);
 });
 
-test("予算: 使われなかった分は予備枠に戻り、chiefの分を残してやり直しに使える", async () => {
+test("予算: 失敗した単位は上限回数までやり直せ、上限に達すると未完了として確定する", async () => {
   const state = await makeState({ "a.ts": linesOf(100), "b.ts": linesOf(100) }, 1);
-  const [a, b] = submit(state, [unit(["a.ts"]), unit(["b.ts"])]) as [ReturnType<typeof state.unit>, ReturnType<typeof state.unit>];
-  const first = state.startUnit(a);
-  (await first.reserve(0.05, never))(0.05);
-  state.endUnit(a, outcome("failed"), new ReadLog(), first);
-  assert.ok(Math.abs(state.reserve.freeUsd - (0.1 + 0.325)) < 1e-6, String(state.reserve.freeUsd));
-  assert.ok(b.committedUsd > 0.37); // Reserved budget for untouched units is not reduced.
+  const [a] = submit(state, [unit(["a.ts"]), unit(["b.ts"])]) as [ReturnType<typeof state.unit>, ReturnType<typeof state.unit>];
+  state.startUnit(a);
+  (await state.deps.budget.reserve(0.05, never, { capFraction: state.budgetReserve }))(0.05);
+  state.endUnit(a, outcome("failed"), new ReadLog(), true);
+  assert.equal(state.dispatchable(a), true);
   state.queueUnit(a);
-  const again = state.startUnit(a);
-  assert.ok(again.limitUsd > 0.3);
-  assert.ok(state.reserve.freeUsd >= 0.05 - 1e-9);
-  state.endUnit(a, outcome("stalled"), new ReadLog(), again);
+  state.startUnit(a);
+  state.endUnit(a, outcome("stalled"), new ReadLog(), true);
   assert.equal(a.status, "incomplete");
   assert.equal(state.dispatchable(a), false); // Accept incomplete status after 2 failures.
   assert.throws(() => state.queueUnit(a), /派遣できません/);
 });
 
-test("予算: 足りなくなった担当者は未使用分から借りられるが、限度があり、chiefの分には手を付けない", async () => {
-  const contents = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`${i}.ts`, linesOf(100)]));
-  const state = await makeState(contents, 1);
-  const units = submit(state, Object.keys(contents).map((f, i) => unit([f], i)));
-  const budget = state.startUnit(units[9]!);
-  const before = budget.limitUsd;
-  let spent = 0;
-  await assert.rejects(async () => {
-    for (;;) {
-      (await budget.reserve(0.01, never))(0.01);
-      spent += 0.01;
-    }
-  }, /Reached the cost limit/);
-  assert.ok(spent > before && spent <= Math.min(before * 5, 0.375) + 1e-6, `${before} ${spent}`);
-  assert.ok(state.reserve.freeUsd >= 0.05 - 1e-9);
-  // Reserved funds are borrowed starting from the lowest-risk units.
-  assert.equal(units[0]!.committedUsd, 0);
-  assert.ok(units[8]!.committedUsd > 0);
-  // A unit that ran out of budget is not retried unless more than before can be allocated.
-  state.endUnit(units[9]!, outcome("budget"), new ReadLog(), budget);
-  assert.ok(units[9]!.needUsd >= spent * 1.5 - 1e-9);
+test("予算: 80%到達後は未検証候補の検証を優先し、新規hunter派遣を止める", async () => {
+  const state = await makeState({ "a.ts": linesOf(100), "b.ts": linesOf(100) }, 1);
+  const [a, b] = submit(state, [unit(["a.ts"]), unit(["b.ts"])]) as [ReturnType<typeof state.unit>, ReturnType<typeof state.unit>];
+  state.startUnit(a);
+  state.addCandidate({ unitId: "u1", title: "bug", severity: "high", category: "c", file: "a.ts", startLine: 1, endLine: 1, description: "d" });
+  (await state.deps.budget.reserve(0.81, never, { capFraction: state.budgetReserve }))(0.81);
+  // New hunters pause while unverified candidates remain above 80%.
+  assert.equal(state.dispatchable(b), false);
+  assert.match(state.whyNotDispatchable(b), /検証を優先/);
+  // Verifiers can still run inside the 80% -> 90% slice.
+  const c1 = state.candidate("c1");
+  assert.equal(state.verifiable(c1), true);
+  state.startVerify(c1);
+  state.beginVerify(c1);
+  state.settle(c1, null, { status: "ruled_out", reason: "safe", runs: [] });
+  state.endVerify(c1, outcome("finished"));
+  // Once no unverified candidates remain, hunters can resume until 90%.
+  assert.equal(state.dispatchable(b), true);
 });
 
-test("予算: 検証は1件分を用意できる数だけ始め、残りは先の検証を待つ", async () => {
+test("予算: 検証はサブエージェント枠が残っている限りすべて派遣でき、90%到達で止まる", async () => {
   const state = await makeState({ "a.ts": linesOf(100) }, 1);
   submit(state, [unit(["a.ts"])]);
-  for (let i = 1; i <= 16; i++) {
+  for (let i = 1; i <= 4; i++) {
     state.addCandidate({ unitId: "u1", title: `b${i}`, severity: "high", category: "c", file: "a.ts", startLine: i, endLine: i, description: "d" });
   }
   const all = [...state.candidates.values()];
-  const started = all.filter((c) => state.verifiable(c)).flatMap((c) => (state.verifiable(c) ? [{ c, b: state.startVerify(c) }] : []));
-  assert.ok(started.length >= 3 && started.length < 16, String(started.length));
-  assert.ok(started.every(({ b }) => b.limitUsd >= 0.04));
-  const waiting = all.find((c) => !c.running)!;
-  assert.match(state.whyNotVerifiable(waiting), /終わって余りが戻ると/);
-  state.endVerify(started[0]!.c, outcome("finished"), started[0]!.b);
-  assert.ok(state.verifiable(waiting));
+  assert.equal(state.verifyCapacity().dispatchable, 4);
+  const c1 = all[0]!;
+  state.startVerify(c1);
+  state.beginVerify(c1);
+  (await state.deps.budget.reserve(0.90, never, { capFraction: state.budgetReserve }))(0.90);
+  state.settle(c1, null, { status: "ruled_out", reason: "safe", runs: [] });
+  state.endVerify(c1, outcome("finished"));
+  assert.equal(state.verifiable(all[1]!), false);
+  assert.equal(state.verifyCapacity().waitingBudget, 3);
+  assert.match(state.whyNotVerifiable(all[1]!), /全体予算の上限/);
 });
 
-test("予算が全単位に足りないときは、出せるところまで派遣して残りを断る", async () => {
-  const contents = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`${i}.ts`, linesOf(5_900)]));
+test("予算が上限(90%)に達したら未着手単位が残っていても終了を拒まない", async () => {
+  const contents = Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`${i}.ts`, linesOf(500)]));
   const state = await makeState(contents, 0.1);
   const units = submit(state, Object.keys(contents).map((f) => unit([f])));
-  let started = 0;
-  for (const u of units) {
-    if (!state.dispatchable(u)) continue;
-    state.startUnit(u);
-    started++;
-  }
-  assert.ok(started >= 1 && started < units.length, String(started));
-  assert.ok(state.deps.budget.freeUsd < 1e-9);
+  state.startUnit(units[0]!);
+  (await state.deps.budget.reserve(0.09, never, { capFraction: state.budgetReserve }))(0.09);
+  state.endUnit(units[0]!, outcome("budget"), new ReadLog(), true);
+  assert.equal(state.dispatchable(units[1]!), false);
   assert.equal(state.finishRefusal(), undefined);
 });
 
-test("予算が規模に対して小さいときは警告し、単位の数の目安を規模と予算から決める", async () => {
+test("単位の数の目安と除外上限・試行回数は規模とスキャン深度から決まる", async () => {
   const line = "  const value = compute(input, index);  //";
   const large = Object.fromEntries(Array.from({ length: 1_000 }, (_, i) => [`d/f${i}.ts`, linesOf(100, line)]));
-  const small = await makeState(large, 0.2, fakeProfile, "deep");
-  assert.match(small.budgetWarning!, /too small/);
-  assert.ok(small.neededUsd > 0.5 && small.neededUsd < 3, String(small.neededUsd));
-  assert.ok(small.suggestedUnits >= 17 && small.suggestedUnits <= small.maxUnits);
-  const enough = await makeState(large, 5, fakeProfile, "deep");
-  assert.equal(enough.budgetWarning, undefined);
-  assert.ok(enough.suggestedUnits > small.suggestedUnits);
-  // Suggested units, exclusion limits, and read-coverage thresholds tighten from quick < standard < deep.
-  const quick = await makeState(large, 5, fakeProfile, "quick");
-  const standard = await makeState(large, 5, fakeProfile, "standard");
-  assert.ok(quick.suggestedUnits < standard.suggestedUnits && standard.suggestedUnits < enough.suggestedUnits);
+  const quick = await makeState(large, Infinity, fakeProfile, "quick");
+  const standard = await makeState(large, Infinity, fakeProfile, "standard");
+  const deep = await makeState(large, Infinity, fakeProfile, "deep");
+  assert.ok(quick.suggestedUnits < standard.suggestedUnits && standard.suggestedUnits < deep.suggestedUnits);
+  assert.ok(deep.suggestedUnits >= 17 && deep.suggestedUnits <= deep.maxUnits);
   assert.equal(quick.maxAttempts, 1);
   assert.equal(standard.maxAttempts, 2);
-  assert.equal(enough.maxAttempts, 2);
-  assert.equal((await makeState({ "a.ts": linesOf(200) }, 0.5)).budgetWarning, undefined);
+  assert.equal(deep.maxAttempts, 2);
 });
 
 test("スキャン深度(quick / standard / deep)ごとに除外上限と読了率要件が変わる", async () => {
@@ -438,59 +425,48 @@ test("/work/ から始まるパスでも読めるが、対象の外には出ら�
   }
 });
 
-const spendAll = async (budget: Budget) => {
-  const usd = budget.freeUsd;
-  (await budget.reserve(usd, never, usd))(usd);
+const spendSubagentCap = async (budget: Budget, capFraction: number) => {
+  const usd = budget.remainingUsd(capFraction);
+  if (usd > 0) (await budget.reserve(usd, never, { capFraction }))(usd);
 };
 
-test("足された予算は、両方残っていれば3分の1を検証に残し、片方だけなら全部をそちらに使える", async () => {
+test("足された予算で全体上限が上がり、残っている単位も候補も再開できる", async () => {
   const files = Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`f${i}.ts`, "x\n".repeat(50)]));
   const candidate = { unitId: "u1", title: "t", severity: "high", category: "c", file: "f0.ts", startLine: 1, endLine: 1, description: "d" } as const;
   for (const left of ["units", "both"] as const) {
     const state = await makeState(files, 0.5);
-    submit(state, Object.keys(files).map((f) => unit([f])));
+    const units = submit(state, Object.keys(files).map((f) => unit([f])));
     if (left === "both") state.addCandidate(candidate);
     const budget = state.deps.budget;
-    // Wait until all units finish out of budget before adding more funds.
-    for (const u of state.units.values()) {
-      if (!state.dispatchable(u)) continue;
-      const b = state.startUnit(u);
-      await spendAll(b);
-      state.endUnit(u, outcome("budget"), new ReadLog(), b);
-    }
-    const before = budget.limitUsd - budget.spentUsd;
+    state.startUnit(units[0]!);
+    await spendSubagentCap(budget, state.budgetReserve);
+    state.endUnit(units[0]!, outcome("budget"), new ReadLog(), true);
     assert.deepEqual(state.waiting, { units: 4, candidates: left === "both" ? 1 : 0 });
     const text = state.addBudget(1);
     assert.equal(budget.limitUsd, 1.5);
     assert.match(text, /予算を \$1\.00 足し、費用の上限は合計 \$1\.50/);
     assert.match(text, /unit_dispatch が必要/);
-    // Even if units claim all they can, the verifier reserve stays intact.
-    const forUnits = state.reserve.freeUsd;
-    const expected = (before + 1) * (left === "both" ? 2 / 3 : 1);
-    assert.ok(Math.abs(forUnits - expected) < 0.05, `${forUnits} ${expected}`);
-    for (const u of state.units.values()) if (state.dispatchable(u)) state.startUnit(u);
+    assert.ok(units.every((u) => state.dispatchable(u)));
     const c = [...state.candidates.values()][0];
-    if (c) assert.ok(state.startVerify(c).limitUsd >= state.minAgentUsd);
+    if (c) assert.equal(state.verifiable(c), true);
   }
 });
 
-test("予算切れで終わった分は、2回試した後でも、足された額が最低限なら再び始められる", async () => {
+test("予算切れで終わった分は、2回試した後でも、予算を足せば再び始められる", async () => {
   const state = await makeState({ "a.ts": "x\n".repeat(50) }, 1);
   submit(state, [unit(["a.ts"])]);
   const u = state.units.get("u1")!;
   const end = async (status: AgentOutcome["status"]) => {
-    const b = state.startUnit(u);
-    await spendAll(b);
-    state.endUnit(u, outcome(status), new ReadLog(), b);
+    state.startUnit(u);
+    if (status === "budget") await spendSubagentCap(state.deps.budget, state.budgetReserve);
+    state.endUnit(u, outcome(status), new ReadLog(), true);
   };
   await end("budget");
   u.attempts = 2;
   const { budget } = state.deps;
   assert.equal(state.dispatchable(u), false);
   assert.deepEqual(state.waiting, { units: 1, candidates: 0 });
-  // Even when 1.5x the previous spend is required, adding the minimum lets it restart.
-  assert.ok(u.needUsd > state.minAgentUsd);
-  state.addBudget(state.minAgentUsd);
+  state.addBudget(0.5);
   assert.equal(state.dispatchable(u), true);
   assert.ok(budget.spentUsd <= budget.limitUsd);
   // Units that ended for a non-budget reason are neither retried nor counted as waiting.
@@ -569,10 +545,10 @@ test("queueUnit は順番待ち中の status と unit_progress を壊さず、st
   });
   const [u1, u2] = submit(state, [unit(["a.ts"]), unit(["b.ts"])]) as [ReturnType<typeof state.unit>, ReturnType<typeof state.unit>];
   // Reproduce a unit that stopped mid-way with progress persisted in unit_progress.
-  const b1 = state.startUnit(u1);
+  state.startUnit(u1);
   const reads = new ReadLog();
   reads.add("a.ts", 1, 20);
-  state.endUnit(u1, outcome("stopped"), reads, b1);
+  state.endUnit(u1, outcome("stopped"), reads, true);
   assert.equal(u1.status, "incomplete");
   assert.ok((saved.get("unit_progress") as Record<string, unknown>)?.u1);
 
@@ -589,4 +565,47 @@ test("queueUnit は順番待ち中の status と unit_progress を壊さず、st
   assert.equal(u1.status, "running");
   assert.equal(u2.status, "pending");
   assert.ok((saved.get("unit_progress") as Record<string, unknown>)?.u1);
+});
+
+test("outOfBudget の単位・候補は addBudget まで再派遣されず、80%到達時は実行中 hunter へ収束を促す", async () => {
+  const { project } = fakeProject({ "a.ts": linesOf(40), "b.ts": linesOf(40) });
+  const budget = new Budget(1);
+  const state = new ScanState({
+    project,
+    profile: await fakeProfile(project, never),
+    model: new ScriptedModel(() => ({ text: "" })),
+    judge: judgeWith("confirmed").judge,
+    budget,
+    save: () => {},
+    progress: () => {},
+  });
+  const [u1, u2] = submit(state, [unit(["a.ts"]), unit(["b.ts"])]) as [ReturnType<typeof state.unit>, ReturnType<typeof state.unit>];
+  state.startUnit(u1);
+  const c1Id = state.addCandidate({ unitId: u1.unit.id, title: "bug", severity: "high", category: "logic", file: "a.ts", startLine: 1, endLine: 2, description: "d" });
+  const c1 = state.candidate(c1Id);
+  // Mark u1 and c1 as outOfBudget; neither should be dispatchable/verifiable until addBudget().
+  state.endUnit(u1, outcome("budget"), new ReadLog(), true);
+  state.startVerify(c1);
+  state.endVerify(c1, outcome("budget"));
+  assert.deepEqual([state.dispatchable(u1), state.dispatchable(u2), state.verifiable(c1)], [false, true, false]);
+  // Adding budget clears outOfBudget so both become eligible again.
+  state.addBudget(0.5);
+  assert.deepEqual([state.dispatchable(u1), state.dispatchable(u2), state.verifiable(c1)], [true, true, true]);
+  // Before 80% spend (0 / 1.5), active hunters are not asked to wrap up.
+  assert.equal(state.shouldWrapUpHunter(), false);
+  // Once 80% of the finite budget is spent (1.2 / 1.5) and pending verifications remain, shouldWrapUpHunter() flips true.
+  const hold = await budget.reserve(0.1, never);
+  hold(1.25);
+  assert.equal(state.shouldWrapUpHunter(), true);
+  // Unlimited budget never forces active hunters to wrap up for verification priority.
+  const unlimitedState = new ScanState({
+    project,
+    profile: await fakeProfile(project, never),
+    model: new ScriptedModel(() => ({ text: "" })),
+    judge: judgeWith("confirmed").judge,
+    budget: new Budget(Infinity),
+    save: () => {},
+    progress: () => {},
+  });
+  assert.equal(unlimitedState.shouldWrapUpHunter(), false);
 });

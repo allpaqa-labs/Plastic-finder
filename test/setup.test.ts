@@ -31,7 +31,7 @@ const open: Finding = {
 type Options = Parameters<RunScan>[1];
 const reportFor = (o: Pick<Options, "runId" | "target" | "budgetUsd">, extra: Partial<ScanReport> = {}): ScanReport => ({
   runId: o.runId, target: o.target, startedAt: "2026-01-01T00:00:00.000Z", finishedAt: "2026-01-01T00:01:00.000Z", complete: true, summary: "総括", overview: "", plan: null, units: [], findings: [],
-  coverage: [], excluded: [], setup: { languages: [], ready: true, notes: [] }, cost: { limitUsd: o.budgetUsd, spentUsd: 0 }, models: [], ...extra,
+  coverage: [], excluded: [], setup: { languages: [], ready: true, notes: [] }, cost: { limitUsd: o.budgetUsd !== undefined && Number.isFinite(o.budgetUsd) ? o.budgetUsd : null, spentUsd: 0 }, models: [], ...extra,
 });
 
 let count = 0;
@@ -233,14 +233,12 @@ test("Escでやめると開始画面になり、調べ始めると設定、同�
   await s.when(/Which DeepSeek model/, "\r");
   await s.when(/How deeply should plastic scan/, "\r");
   await s.when(/How hard should workers think/, "\r");
-  await s.when(/How much may this scan cost/, "1");
   await s.when(/Which AI provider/, "\r");
   await s.when(/API key for/, KEY.esc);
   await s.when(/The scan did not start[^]*needs an API key[^]*Scan this folder/, "\r");
   await s.when(/Which DeepSeek model/, "\r");
   await s.when(/How deeply should plastic scan/, "\r");
   await s.when(/How hard should workers think/, "\r");
-  await s.when(/How much may this scan cost/, "1");
   await s.when(/Which AI provider/, "\r", paste(FAKE), "\r");
   await s.when(/Send the code to api\.deepseek\.com\?[^]*▌ Cancel/);
   assert.deepEqual([s.state.sent.length, s.state.scans, existsSync(join(s.home, "consent.json"))], [0, 0, false]);
@@ -370,7 +368,7 @@ test("環境変数のキーは、その接続先の保存キーより優先し�
     assert.equal(source.provider!.needed(), false);
     // Project config wins over a provider saved in the UI. The saved origin key wins over the env var.
     assert.equal(source.connection, "cfg-model via router.example");
-    const at = send(starting(source), ..."/setting\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down);
+    const at = send(starting(source), ..."/setting\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down);
     assert.match(show(at), /▌ Provider and API key\s+API key set/);
     assert.ok(send(at, "\r").setup);
     assert.ok(!show(at).includes(OTHER));
@@ -449,7 +447,7 @@ test("画面で入れたキーは、前のキーも含めて、画面、報告�
   await s.when(/Which AI provider/, "\r", paste(FAKE), "\r");
   await started;
   // Changing the key mid-scan leaves the running scan alone, while redacting both keys
-  await s.when(/Scanning|Planning/, ..."/setting", "\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down);
+  await s.when(/Scanning|Planning/, ..."/setting", "\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down);
   await s.when(/API key set[^]*running one/, "\r");
   await s.when(/▌ DeepSeek\s+● API key saved/, "\r");
   await s.when(/press Enter to keep the saved one/, paste(`${OTHER}-longer`), "\r");
@@ -477,7 +475,7 @@ test("/setting から開き直してキーと接続先を変えられ、接続�
     let at = send(starting(source), ..."/setting\r");
     assert.match(show(at), /Sandbox[^]*▌ Allow internet[^]*‹ Disabled ›[^]*AI provider[^]*Provider and API key\s+no API key/);
     assert.doesNotMatch(show(at), /Prepare and runner VMs stay offline/);
-    at = send(at, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, "\r", "\r", FAKE, "\r");
+    at = send(at, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, "\r", "\r", FAKE, "\r");
     assert.match(show(at), /▌ Provider and API key\s+API key set ↵/);
     // Edit a mistyped key; canceling leaves the saved key unchanged
     at = send(at, "\r", "\r", OTHER, KEY.esc);
@@ -497,7 +495,7 @@ test("/setting から開き直してキーと接続先を変えられ、接続�
   // When plastic.config.json is broken, explain why the provider cannot be changed
   writeFileSync(join(s.base, "plastic.config.json"), "{");
   await withSource(s, [], (source) => {
-    const at = send(starting(source), ..."/setting\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, "\r");
+    const at = send(starting(source), ..."/setting\r", KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, "\r");
     assert.equal(at.setup, undefined);
     assert.match(show(at), /Error in plastic\.config\.json/);
   });
@@ -513,16 +511,16 @@ test("設定でプロバイダーのみを選び、開始時にモデルを選�
     assert.equal(at.setup, undefined);
     assert.equal(source.connection, "claude-sonnet-5-6 via api.anthropic.com");
 
-    // Pressing "Scan this folder" opens the model picker where the 2nd option (Claude Opus 5.6) is selectable
+    // Pressing "Scan this folder" opens the model picker where the 2nd option (Claude Opus 5.6) is selectable (no budget step)
     at = send(at, "\r");
-    assert.match(show(at), /\[1 Model\]\s+2 Depth\s+3 Effort\s+4 Budget\s+5 Consent\s+\[1\/5\][^]*Which Anthropic model[^]*Claude Sonnet 5\.6[^]*Claude Opus 5\.6/);
+    assert.match(show(at), /\[1 Model\]\s+2 Depth\s+3 Effort\s+4 Consent\s+\[1\/4\][^]*Which Anthropic model[^]*Claude Sonnet 5\.6[^]*Claude Opus 5\.6/);
     assert.doesNotMatch(show(at), /Past runs|Scan this folder/);
     at = send(at, KEY.down, "\r");
-    assert.match(show(at), /✓ Model\s+\[2 Depth\]\s+3 Effort\s+4 Budget\s+5 Consent\s+\[2\/5\][^]*How deeply should plastic scan\?[^]*1  Quick[^]*▌ 2  Standard[^]*3  Deep/);
+    assert.match(show(at), /✓ Model\s+\[2 Depth\]\s+3 Effort\s+4 Consent\s+\[2\/4\][^]*How deeply should plastic scan\?[^]*1  Quick[^]*▌ 2  Standard[^]*3  Deep/);
     assert.equal(source.connection, "claude-opus-5-6 via api.anthropic.com");
-    // Choosing Deep (3) saves it to settings, then Auto keeps the default and the budget selector is $10.00
+    // Choosing Deep (3) saves it to settings, then Auto advances directly to Consent with default unlimited budget
     at = send(at, "3", "\r");
-    assert.match(show(at), /✓ Model\s+✓ Depth\s+✓ Effort\s+\[4 Budget\]\s+5 Consent\s+\[4\/5\][^]*How much may this scan cost\?[^]*Deep[^]*▌ 3  \$10\.00/);
+    assert.match(show(at), /✓ Model\s+✓ Depth\s+✓ Effort\s+\[4 Consent\]\s+\[4\/4\][^]*Send the code to api\.anthropic\.com/);
     assert.equal(source.settings?.().scanMode, "deep");
   });
   assert.deepEqual(s.saved(), {

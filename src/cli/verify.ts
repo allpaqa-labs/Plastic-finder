@@ -18,7 +18,7 @@ type VerifyStart = [runId: string, budgetUsd: number, known: ScanReport | undefi
 
 function start({ context, store, connection, allowInternet, saved }: JobHost, ...[runId, budgetUsd, known, onEvent, ids]: VerifyStart): VerifyJob {
   const { deps, options, home, redact } = context;
-  const { maxParallel } = parseLimits(options);
+  const { maxParallel, maxTurns } = parseLimits(options);
   // Retry persisting the finished scan if needed; abort before starting if results cannot be recorded.
   if (known && !isFinished(store, runId)) store.finishRun(runId, known);
   const target = store.loadReport(runId)?.target;
@@ -37,7 +37,7 @@ function start({ context, store, connection, allowInternet, saved }: JobHost, ..
       },
       judge: (...args) => parts.judge(...args),
     },
-    { runId, budgetUsd, maxParallel, ids, onEvent, ...(parseWorkerEffort(options.effort) && { workerEffort: parseWorkerEffort(options.effort) }) },
+    { runId, budgetUsd, maxParallel, ...(maxTurns !== undefined && { maxTurns }), ids, onEvent, ...(parseWorkerEffort(options.effort) && { workerEffort: parseWorkerEffort(options.effort) }) },
   );
   const finish = async () => {
     const report = redact(await job.done);
@@ -118,7 +118,11 @@ export async function verifyCommand(context: CliContext, jobs: Jobs, command: Ve
 
   note(t("Run ID: {0}", runId));
   note(t("Target: {0}", oneLine(report.target)));
-  note(t("{0} to verify (limit {1})", many(waiting, "candidate"), `$${budgetUsd.toFixed(2)}`));
+  note(
+    Number.isFinite(budgetUsd)
+      ? t("{0} to verify (limit {1})", many(waiting, "candidate"), `$${budgetUsd.toFixed(2)}`)
+      : t("{0} to verify", many(waiting, "candidate")),
+  );
   for (const line of describeConnection(connection)) note(line);
   const candidates = new Map(report.findings.map((f) => [f.candidate.id, f.candidate]));
   const place = ({ candidate: c }: Pick<Finding, "candidate">) => `[${oneLine(c.severity)}] ${oneLine(c.title, 200)} (${oneLine(c.file, 200)}:${Number(c.startLine)})`;

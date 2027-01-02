@@ -56,7 +56,7 @@ const reportFor = (o: Options, extra: Partial<ScanReport> = {}): ScanReport => (
   coverage: [],
   excluded: [],
   setup: { languages: [], ready: true, notes: [] },
-  cost: { limitUsd: o.budgetUsd, spentUsd: 0 },
+  cost: { limitUsd: o.budgetUsd !== undefined && Number.isFinite(o.budgetUsd) ? o.budgetUsd : null, spentUsd: 0 },
   models: [],
   ...extra,
 });
@@ -1311,4 +1311,26 @@ test("scan の --effort と設定既定(auto および保存済み値)が正し�
   assert.deepEqual(seen, ["auto", "max", "medium"]);
   assert.equal(await s.cli("scan", s.target, "--yes", "--effort", "low"), 2);
   assert.match(s.state.err, /--effort must be auto, medium, high, or max/);
+});
+
+test("scan と verify の --max-turns が正しく反映され、不正値は終了コード2で断る", async () => {
+  const seenScan: Array<number | undefined> = [];
+  const s = setup({
+    runScan: async (_, o) => {
+      seenScan.push(o.maxTurns);
+      return reportFor(o);
+    },
+  });
+  assert.equal(await s.cli("scan", s.target, "--yes"), 0);
+  assert.equal(await s.cli("scan", s.target, "--yes", "--max-turns", "120"), 0);
+  assert.deepEqual(seenScan, [undefined, 120]);
+  const id = s.runIds()[0]!;
+  for (const bad of ["0", "-3", "abc", "1.5"]) {
+    s.state.err = "";
+    assert.equal(await s.cli("scan", s.target, "--yes", `--max-turns=${bad}`), 2);
+    assert.match(s.state.err, /--max-turns must be a positive integer/);
+    s.state.err = "";
+    assert.equal(await s.cli("verify", id, "--yes", `--max-turns=${bad}`), 2);
+    assert.match(s.state.err, /--max-turns must be a positive integer/);
+  }
 });

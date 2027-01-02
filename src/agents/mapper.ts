@@ -30,8 +30,9 @@ export function mapperSpec(state: ScanState, input: { area: string; question: st
     task: `# 担当領域\n${input.area}\n\n# 知りたいこと\n${input.question}\n\n${overviewSection(state)}`,
     tools: [...workspaceTools(state.deps.project, state.files, [], delivered), ...overviewTools(state), agentFinish],
     budget,
+    budgetReserve: state.budgetReserve,
     intensity: resolveWorkerEffort(state.workerEffort, input.effort),
     maxTokens: 12_000,
-    maxTurns: 30,
+    maxTurns: state.maxTurns ?? 30,
   };
 }
