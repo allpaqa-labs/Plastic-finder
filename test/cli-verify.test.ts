@@ -174,6 +174,10 @@ test("始められない理由は2で伝え、何も変えない", async () => {
     [[ID, "--parallel", "17"], /--parallel/],
     [[ID, "--model", "other"], /--prices/],
     [[ID, "--budget", "0.0001"], /too small/],
+    [[ID, "--severity", ""], /--severity/],
+    [[ID, "--severity", " , "], /--severity/],
+    [[ID, "--id", ""], /--id/],
+    [[ID, "--id", " , "], /--id/],
   ] as const) {
     assert.equal(await s.cli("verify", ...argv, "--yes"), 2, argv.join(" "));
     assert.match(s.state.err, reason);

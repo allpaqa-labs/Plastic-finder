@@ -365,7 +365,7 @@ export function renderSarif(report: ScanReport): string {
         tool: {
           driver: {
             name: "plastic-finder",
-            informationUri: "https://github.com/plastic-finder/plastic-finder",
+            informationUri: "https://github.com/allpaqa-labs/Plastic-finder",
             rules: [...ruleMap.values()],
           },
         },

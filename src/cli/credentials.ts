@@ -126,10 +126,10 @@ export class Credentials {
 
   /**
    * API key allowed for this destination.
-   * Official hosts accept only that provider's env var or a key saved for the origin.
+   * Saved origin keys win over environment variables (matching OpenCode).
+   * Official hosts accept a saved origin key or that provider's env var.
    * Overriding only the base URL of a built-in provider keeps that provider's credentials.
-   * Custom endpoints use the config env list / "{env:VAR}" apiKey, then a key saved for that origin.
-   * Env keys win over saved keys for the same destination.
+   * Custom endpoints use a saved origin key, then the config env list / "{env:VAR}" apiKey.
    */
   keyFor(url: URL, lookup: KeyLookup = {}): string {
     return this.#resolve(url, lookup).key;

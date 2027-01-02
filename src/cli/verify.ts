@@ -82,9 +82,12 @@ export async function verifyCommand(context: CliContext, jobs: Jobs, command: Ve
   let targetIds: string[] | undefined;
   if (options.id !== undefined || options.severity !== undefined) {
     const requested = options.id?.split(",").map((s) => s.trim()).filter(Boolean);
+    if (requested && requested.length === 0) throw new UsageError("--id must be a comma-separated list of candidate IDs.");
     const severities = options.severity?.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
     const validSev = new Set(["critical", "high", "medium", "low"]);
-    if (severities?.some((s) => !validSev.has(s))) throw new UsageError(t("--severity must be a comma-separated list of critical, high, medium, low."));
+    if (severities && (severities.length === 0 || severities.some((s) => !validSev.has(s)))) {
+      throw new UsageError(t("--severity must be a comma-separated list of critical, high, medium, low."));
+    }
     const byId = new Map(report.findings.map((f) => [f.candidate.id, f]));
     targetIds = remainingIds.filter((id) => {
       if (requested && !requested.includes(id)) return false;
