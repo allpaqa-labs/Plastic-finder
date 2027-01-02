@@ -15,7 +15,7 @@ import { ScanState } from "../src/agents/state.ts";
 import { verifierSpec } from "../src/agents/verifier.ts";
 import { ProjectFiles, workspaceTools } from "../src/agents/workspace.ts";
 import { extractOutline, formatOutline } from "../src/analysis/outline.ts";
-import { parseClippyJson, parseGoVetOutput, parseOxlintJson, parseRuffJson, summarizeLint, TRIAGE_TIMEOUT_MS } from "../src/analysis/triage.ts";
+import { parseClippyJson, parseGoVetOutput, parseOxlintUnix, parseRuffJsonLines, runStaticTriage, summarizeLint, TRIAGE_TIMEOUT_MS } from "../src/analysis/triage.ts";
 import { loadConfig, resolveConnection } from "../src/cli/connection.ts";
 import { type CliContext, UsageError } from "../src/cli/context.ts";
 import { Credentials } from "../src/cli/credentials.ts";
@@ -303,14 +303,15 @@ test("RunnerPool と Slots.tryAcquire が先行起動VMを即座に払い出し�
 
 test("静的解析パーサ(Oxlint / Ruff / go vet / Clippy)と riskScore への反映", () => {
   const known = new Set(["src/a.ts", "app/b.py", "pkg/c.go", "core/src/d.rs"]);
-  const ox = parseOxlintJson(
-    JSON.stringify({ diagnostics: [{ filename: "./src/a.ts", code: "no-unused-vars", message: "unused", labels: [{ span: { line: 4 } }] }] }),
+  const ox = parseOxlintUnix(
+    "src/a.ts:4:5: Checking equality with NaN [always] false [Warning/eslint(use-isnan)]\nnode_modules/x.js:1:1: other [Warning/eslint(no-debugger)]\n\n2 problems\n",
     known,
   );
-  const rf = parseRuffJson(
-    JSON.stringify([{ filename: "/work/app/b.py", code: "F401", message: "unused import", location: { row: 2 } }]),
-    known,
-  );
+  assert.deepEqual(ox, [{ path: "src/a.ts", line: 4, tool: "oxlint", rule: "eslint(use-isnan)", message: "Checking equality with NaN [always] false" }]);
+  const ruffLine = JSON.stringify({ filename: "/work/app/b.py", code: "F821", message: "Undefined name `y`", location: { row: 2, column: 1 } });
+  // The output cap can drop the middle of the output, cutting lines in half.
+  const rf = parseRuffJsonLines(`${ruffLine}\n${ruffLine.slice(0, 40)}\n... dropped ...\n${ruffLine.slice(40)}\n`, known);
+  assert.deepEqual(rf, [{ path: "app/b.py", line: 2, tool: "ruff", rule: "F821", message: "Undefined name `y`" }]);
   const gv = parseGoVetOutput("pkg/c.go:12:5: unreachable code\n", known);
   const cl = parseClippyJson(
     `${JSON.stringify({ reason: "compiler-message", message: { level: "warning", code: { code: "clippy::unwrap_used" }, message: "used unwrap", spans: [{ file_name: "core/src/d.rs", line_start: 9, is_primary: true }] } })}\n`,
@@ -1386,4 +1387,45 @@ test("クレートは、どのターゲットもコンパイルできないと�
   // Optional features may still make it compile, and a timeout proves nothing.
   assert.equal((await attempt({ lib: "error" }, { extra: [] })).broken, undefined);
   assert.equal((await attempt({ lib: "error", a: "timeout", b: "ok" })).broken, undefined);
+});
+
+test("静的解析は、道具と依存のある使い捨てのVMで動かし、必ず閉じる", async () => {
+  const files = ["a.ts", "b.py", "c.go", "go.mod", "src/d.rs"].map((path) => ({ path, bytes: 1, lines: 1 }));
+  const booted: unknown[] = [];
+  let open = 0;
+  const lint = (answer: (cmd: string) => Partial<ExecResult>) =>
+    runStaticTriage(
+      {
+        files,
+        newRunner: async (_, use): Promise<RunnerVm> => {
+          booted.push(use);
+          open++;
+          return {
+            exec: async (_command, args, options) => {
+              assert.equal(options?.cwd, "/work");
+              return { code: 1, stdout: "", stderr: "", timedOut: false, ...answer(args[1]!) };
+            },
+            writeFile: async () => {},
+            take: () => Promise.reject(new Error("unused")),
+            put: () => Promise.reject(new Error("unused")),
+            close: async () => void open--,
+          };
+        },
+      },
+      ["javascript", "python", "go", "rust"],
+      never,
+    );
+  const found = await lint((cmd) => {
+    if (cmd.includes("oxlint")) return { stdout: "a.ts:1:1: bad [Error/eslint(no-debugger)]\n" };
+    if (cmd.includes("ruff")) throw new Error("the VM died");
+    return { stderr: "# ex\nvet: c.go:2:3: undefined: x\n", timedOut: true, code: null }; // Printed before the timeout.
+  });
+  assert.deepEqual([...found], [
+    ["a.ts", { count: 1, samples: ["oxlint:eslint(no-debugger) L1 bad"] }],
+    ["c.go", { count: 1, samples: ["govet:govet L2 undefined: x"] }],
+  ]);
+  // No root Cargo.toml, so a large Rust build VM is not booted for nothing.
+  assert.deepEqual(booted, [{ language: "javascript", build: false }, { language: "python", build: false }, { language: "go", build: true }]);
+  assert.equal((await lint(() => ({ code: 127, stdout: "a.ts:1:1: bad [Error/x]\n" }))).size, 0);
+  assert.equal(open, 0);
 });

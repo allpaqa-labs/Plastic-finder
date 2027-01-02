@@ -63,4 +63,6 @@ if (process.argv.includes("--tsx")) {
   tsx = npm("/deps", ["install", "--prefix", "/deps/tools", "tsx@4.23.16"]).ok;
   if (!tsx) notes.push("Could not fetch tsx, so TypeScript runs with only the features built into Node.js.");
 }
+// Linter used for planning hints only. Kept apart so that it cannot affect tsx.
+if (!npm("/deps", ["install", "--prefix", "/deps/lint", "oxlint@1.100.0"]).ok) notes.push("Could not fetch oxlint, so the JavaScript code is not linted before planning.");
 console.log(`\n${JSON.stringify({ ready, notes, tsx })}`);

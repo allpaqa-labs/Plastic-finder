@@ -31,9 +31,8 @@ export interface Ready {
   env: Record<string, string>;
 }
 
-const NATIVE_CACHE_VERSION = "v1";
-/** Bump when what `warm` records about the target changes; fetched dependencies stay reusable. */
-const WARM_RESULT_VERSION = "v2";
+/** Bump when the tools installed by `fetch` or what `warm` records about the target change. */
+const NATIVE_CACHE_VERSION = "v2";
 const MAX_NATIVE_CACHE_ENTRIES = 2;
 
 export interface NativeCacheEntry {
@@ -79,7 +78,7 @@ export async function nativeCacheKeys(
   const depsKey = depsHash.digest("hex").slice(0, 16);
 
   const readyHash = createHash("sha256");
-  readyHash.update(`${depsKey}\0${WARM_RESULT_VERSION}\0`);
+  readyHash.update(`${depsKey}\0`);
   for (const f of sorted) {
     readyHash.update(`${f.path}\0${f.hash ?? `${f.bytes}:${f.lines}`}\0`);
   }
@@ -408,7 +407,7 @@ async function fetchRust(machine: Machine, input: NativeInput) {
   const env: Record<string, string> = {};
 
   // Install the Rust version pinned by the repo if possible; otherwise fall back to the image's default.
-  const addTools = 'cd "$1" && rustup set profile minimal && rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install || exit 1; cd "$1" && rustup component add llvm-tools';
+  const addTools = 'cd "$1" && rustup set profile minimal && rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install || exit 1; cd "$1" && rustup component add llvm-tools && { rustup component add clippy || :; }'; // Clippy only gives hints, so it may be missing.
   const pinned = files.map((f) => f.path).filter((p) => /(^|\/)rust-toolchain(\.toml)?$/.test(p) && !NOT_OURS.test(p));
   for (const dir of new Set(["/", ...pinned.map((p) => dirname(`/work/${p}`))])) {
     const r = await sh(addTools, dir);

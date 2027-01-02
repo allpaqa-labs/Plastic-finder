@@ -1,7 +1,7 @@
-// Pre-triage running fast static analyzers available inside the workspace VM (Oxlint / Ruff / go vet / cargo clippy)
-// at $0 to feed risk weights into `project_profile`. Missing tools are skipped silently.
-import type { Language, ProjectSandbox, SetupStatus } from "../contracts.ts";
-import { detectLanguages } from "../languages/index.ts";
+// Pre-triage running fast static analyzers (Oxlint / Ruff / go vet / cargo clippy) in disposable VMs at $0
+// to feed risk weights into `project_profile`. Missing tools are skipped silently.
+import type { Language, ProjectSandbox } from "../contracts.ts";
+import { isCompiled } from "../languages/index.ts";
 
 export interface LintFinding {
   path: string;
@@ -11,68 +11,56 @@ export interface LintFinding {
   message: string;
 }
 
-/** Per-language static triage timeout: fast linters (Oxlint/Ruff) get 15s, compiled analyzers (go vet/Clippy) get longer. */
+/** Installed by `install-js.mjs` and `install-py.py` while the prepare VM is online. */
+const OXLINT = "/deps/lint/node_modules/oxlint/bin/oxlint";
+const RUFF = "/deps/ruff/bin/ruff";
+
+/** Planning waits for the fast linters (Oxlint/Ruff). Compiled analyzers (go vet/Clippy) run in the background and may have to check every dependency. */
 export const TRIAGE_TIMEOUT_MS: Readonly<Record<Language, number>> = {
   javascript: 15_000,
   python: 15_000,
-  go: 45_000,
-  rust: 60_000,
+  go: 120_000,
+  rust: 180_000,
 };
 const MAX_SAMPLES_PER_FILE = 3;
 
 const normalizePath = (raw: string): string => raw.replace(/^\/work\//, "").replace(/^(\.\/)+/, "");
 
-/** Parses `oxlint --format json` output. */
-export function parseOxlintJson(stdout: string, known: ReadonlySet<string>): LintFinding[] {
-  try {
-    const parsed = JSON.parse(stdout) as { diagnostics?: Array<{ filename?: string; code?: string; message?: string; labels?: Array<{ span?: { line?: number } }> }> };
-    const list = Array.isArray(parsed) ? parsed : (parsed.diagnostics ?? []);
-    const out: LintFinding[] = [];
-    for (const d of list) {
-      const path = normalizePath(String(d.filename ?? ""));
-      if (!known.has(path)) continue;
-      out.push({
-        path,
-        line: d.labels?.[0]?.span?.line,
-        tool: "oxlint",
-        rule: String(d.code ?? "lint"),
-        message: String(d.message ?? "").slice(0, 120),
-      });
-    }
-    return out;
-  } catch {
-    return [];
+/** Parses `oxlint --format unix` lines (`path:1:5: message [Warning/eslint(rule)]`). */
+export function parseOxlintUnix(stdout: string, known: ReadonlySet<string>): LintFinding[] {
+  const out: LintFinding[] = [];
+  for (const line of stdout.split("\n")) {
+    const m = /^(.+?):(\d+):\d+: (.*) \[\w+(?:\/(.+))?\]$/.exec(line);
+    if (!m) continue;
+    const path = normalizePath(m[1]!);
+    if (!known.has(path)) continue;
+    out.push({ path, line: Number(m[2]), tool: "oxlint", rule: m[4] ?? "lint", message: m[3]!.slice(0, 120) });
   }
+  return out;
 }
 
-/** Parses `ruff check --output-format json` output. */
-export function parseRuffJson(stdout: string, known: ReadonlySet<string>): LintFinding[] {
-  try {
-    const list = JSON.parse(stdout) as Array<{ filename?: string; code?: string; message?: string; location?: { row?: number } }>;
-    if (!Array.isArray(list)) return [];
-    const out: LintFinding[] = [];
-    for (const d of list) {
+/** Parses `ruff check --output-format json-lines` output. */
+export function parseRuffJsonLines(stdout: string, known: ReadonlySet<string>): LintFinding[] {
+  const out: LintFinding[] = [];
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const d = JSON.parse(line) as { filename?: string; code?: string | null; message?: string; location?: { row?: number } | null };
       const path = normalizePath(String(d.filename ?? ""));
       if (!known.has(path)) continue;
-      out.push({
-        path,
-        line: d.location?.row,
-        tool: "ruff",
-        rule: String(d.code ?? "lint"),
-        message: String(d.message ?? "").slice(0, 120),
-      });
+      out.push({ path, line: d.location?.row, tool: "ruff", rule: d.code ?? "lint", message: String(d.message ?? "").slice(0, 120) });
+    } catch {
+      // A line cut by the output cap.
     }
-    return out;
-  } catch {
-    return [];
   }
+  return out;
 }
 
 /** Parses `go vet ./...` stderr output (`file.go:12:3: message`). */
 export function parseGoVetOutput(stderr: string, known: ReadonlySet<string>): LintFinding[] {
   const out: LintFinding[] = [];
   for (const line of stderr.split("\n")) {
-    const m = /^([^:\s][^:]*\.go):(\d+)(?::\d+)?:\s*(.+)$/.exec(line.trim());
+    const m = /^(?:vet: )?([^:\s][^:]*\.go):(\d+)(?::\d+)?:\s*(.+)$/.exec(line.trim());
     if (!m) continue;
     const path = normalizePath(m[1]!);
     if (!known.has(path)) continue;
@@ -129,49 +117,64 @@ export function summarizeLint(findings: readonly LintFinding[]): Map<string, { c
 
 interface AnalyzerSpec {
   language: Language;
-  /** Shell command that runs only if the analyzer exists; otherwise exits immediately with 127. */
+  /** Root file the analyzer needs; without it no VM is booted. */
+  manifest?: string;
+  /** Shell command that exits with 127 when the analyzer is missing. */
   cmd: string;
   parse: (stdout: string, stderr: string, known: ReadonlySet<string>) => LintFinding[];
 }
 
-const ANALYZERS: readonly AnalyzerSpec[] = [
+// Runner output drops its middle beyond a cap, so every analyzer prints one finding per line.
+// Repo lint configs are ignored: they may need plugins that are not installed, and style rules would drown out likely bugs.
+export const ANALYZERS: readonly AnalyzerSpec[] = [
   {
     language: "javascript",
-    cmd: 'BIN=$(command -v oxlint || [ -x ./node_modules/.bin/oxlint ] && echo ./node_modules/.bin/oxlint); [ -n "$BIN" ] || exit 127; "$BIN" --format json .',
-    parse: (stdout, _stderr, known) => parseOxlintJson(stdout, known),
+    // NODE_OPTIONS is cleared because it preloads tsx, which the linter does not need.
+    cmd: `BIN=${OXLINT}; [ -f "$BIN" ] || exit 127; echo '{}' > /tmp/oxlintrc.json && NODE_OPTIONS= node "$BIN" -c /tmp/oxlintrc.json --ignore-pattern '**/node_modules/**' --format unix .`,
+    parse: (stdout, _stderr, known) => parseOxlintUnix(stdout, known),
   },
   {
     language: "python",
-    cmd: 'command -v ruff >/dev/null 2>&1 || exit 127; ruff check --output-format json --no-cache .',
-    parse: (stdout, _stderr, known) => parseRuffJson(stdout, known),
+    cmd: `BIN=${RUFF}; [ -x "$BIN" ] || exit 127; "$BIN" check --isolated --target-version py314 --select E9,F,B,PLE --ignore F401 --output-format json-lines --no-cache .`,
+    parse: (stdout, _stderr, known) => parseRuffJsonLines(stdout, known),
   },
   {
     language: "go",
-    cmd: 'command -v go >/dev/null 2>&1 && [ -f go.mod ] || exit 127; go vet ./...',
+    manifest: "go.mod",
+    cmd: "command -v go >/dev/null 2>&1 || exit 127; go vet ./...",
     parse: (_stdout, stderr, known) => parseGoVetOutput(stderr, known),
   },
   {
     language: "rust",
-    cmd: 'command -v cargo >/dev/null 2>&1 && [ -f Cargo.toml ] && cargo clippy --version >/dev/null 2>&1 || exit 127; cargo clippy --offline --message-format=json --quiet',
+    manifest: "Cargo.toml",
+    cmd: "cargo clippy --version >/dev/null 2>&1 || exit 127; cargo clippy --offline --workspace --keep-going --message-format=json --quiet",
     parse: (stdout, _stderr, known) => parseClippyJson(stdout, known),
   },
 ];
 
-/** Runs all available static analyzers in the workspace VM in parallel and returns per-file counts and samples. */
+export type LintSummary = Map<string, { count: number; samples: string[] }>;
+
+/**
+ * Runs the analyzers for `languages` in disposable VMs, where dependencies and tools are installed, and returns per-file counts
+ * and samples. Compiled languages wait for their VM to be prepared first. Failures only mean fewer hints, so they are ignored.
+ */
 export async function runStaticTriage(
-  project: Pick<ProjectSandbox, "workspace" | "files"> & { setup?: SetupStatus },
+  project: Pick<ProjectSandbox, "newRunner" | "files">,
+  languages: readonly Language[],
   signal: AbortSignal,
-): Promise<Map<string, { count: number; samples: string[] }>> {
+): Promise<LintSummary> {
   const known = new Set(project.files.map((f) => f.path));
-  const langs = new Set(project.setup?.languages ?? detectLanguages(project.files));
-  const targets = ANALYZERS.filter((a) => langs.has(a.language));
-  if (targets.length === 0) return new Map();
+  const targets = ANALYZERS.filter((a) => languages.includes(a.language) && (!a.manifest || known.has(a.manifest)));
   const batches = await Promise.all(
-    targets.map(async (spec) => {
+    targets.map(async ({ language, cmd, parse }) => {
       try {
-        const res = await project.workspace.exec("sh", ["-c", spec.cmd], { signal, timeoutMs: TRIAGE_TIMEOUT_MS[spec.language] });
-        if (res.timedOut || res.code === 127) return [];
-        return spec.parse(res.stdout, res.stderr, known);
+        const vm = await project.newRunner(signal, { language, build: isCompiled(language) });
+        try {
+          const res = await vm.exec("sh", ["-c", cmd], { cwd: "/work", signal, timeoutMs: TRIAGE_TIMEOUT_MS[language] });
+          return res.code === 127 ? [] : parse(res.stdout, res.stderr, known); // After a timeout, keep what was printed so far.
+        } finally {
+          await vm.close();
+        }
       } catch {
         return [];
       }

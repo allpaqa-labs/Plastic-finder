@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { AgentInfo, JudgeRepro, ScanEvent, ScanReport } from "../src/contracts.ts";
+import type { AgentInfo, JudgeRepro, ProjectSandbox, RunnerVm, ScanEvent, ScanReport } from "../src/contracts.ts";
 import { Gate } from "../src/engine/gate.ts";
 import { describeCall } from "../src/engine/activity.ts";
 import { writingIn } from "../src/i18n/index.ts";
@@ -94,6 +94,8 @@ async function scan(options: {
   model?: (script: Script) => ScriptedModel;
   collectProfile?: typeof fakeProfile;
   store?: ReturnType<typeof fakeStore>;
+  /** Adjust the fake project before the scan starts. */
+  adjust?: (project: ProjectSandbox) => void;
   /** Invoked on every event; `live` is undefined until `ready`. */
   onEvent?: (event: ScanEvent, live: LiveScan | undefined) => void;
 } = {}) {
@@ -107,6 +109,7 @@ async function scan(options: {
   const script: Script = (r) => scripts[roleOf(r)](r);
   const model = options.model?.(script) ?? new ScriptedModel(script);
   const fake = fakeProject(options.files ?? FILES);
+  options.adjust?.(fake.project);
   const store = options.store ?? fakeStore();
   const progress: string[] = [];
   const events: ScanEvent[] = [];
@@ -1370,4 +1373,46 @@ test("verifier は counterevidence と重大度校正(severity/severityReason)�
   assert.match(vTools[1]!, /counterevidence/);
   assert.match(vTools[2]!, /severity/);
   assert.match(vTools[3]!, /severityReason/);
+});
+
+test("静的解析は、JavaScriptは計画の前に、Rustは計画を待たせずに届き、終わらなければ調査の終わりに止める", async () => {
+  const clippy = `${JSON.stringify({ reason: "compiler-message", message: { level: "warning", code: { code: "clippy::eq_op" }, message: "equal operands", spans: [{ file_name: "src/lib.rs", line_start: 3, is_primary: true }] } })}\n`;
+  const lintScan = async (finishes: boolean) => {
+    const planning = Promise.withResolvers<void>();
+    let open = 0;
+    const result = await scan({
+      files: { "src/a.ts": linesOf(50), "src/lib.rs": linesOf(20), "Cargo.toml": "[package]\n" },
+      adjust(project) {
+        project.setup.languages = ["javascript", "rust"];
+        project.newRunner = async (signal, use_ = {}) => {
+          open++;
+          return {
+            exec: async () => {
+              if (use_.language !== "rust") return { code: 1, stdout: "src/a.ts:7:1: always false [Warning/eslint(use-isnan)]\n", stderr: "", timedOut: false };
+              await planning.promise; // Deadlocks if planning waited for it.
+              if (!finishes) await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+              return { code: 0, stdout: clippy, stderr: "", timedOut: false };
+            },
+            writeFile: async () => {},
+            close: async () => void open--,
+          } as Partial<RunnerVm> as RunnerVm;
+        };
+      },
+      scripts: {
+        chief: (r) => {
+          if (turnOf(r) === 0) return use("project_profile", { dir: "", sort: "risk", offset: 0, limit: 20 });
+          if (turnOf(r) > 1) return use("scan_finish", { summary: "総括" });
+          planning.resolve();
+          return { delayMs: 20, ...use("project_profile", { dir: "", sort: "risk", offset: 0, limit: 20 }) };
+        },
+      },
+    });
+    assert.equal(open, 0);
+    return toolTexts(result.requests("chief").at(-1)!);
+  };
+  const [before, after] = await lintScan(true);
+  assert.match(before!, /oxlint:eslint\(use-isnan\) L7 always false/);
+  assert.doesNotMatch(before!, /clippy/);
+  assert.match(after!, /clippy::eq_op L3 equal operands/);
+  assert.doesNotMatch((await lintScan(false))[1]!, /clippy/);
 });
