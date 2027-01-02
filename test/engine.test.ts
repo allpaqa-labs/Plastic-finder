@@ -544,7 +544,8 @@ test("費用が足りなくなったら refill を待ち、足されれば続け
   const twice = await run([{ usd: 0.05, text: "足した" }, { usd: 0.03, text: "" }]);
   assert.equal(twice.outcome.status, "budget");
   assert.deepEqual([twice.model.requests.length, twice.outcome.turns], [13, 14]);
-  assert.deepEqual(twice.users.map((u) => u.slice(0, 8)), ["t", "[URGENT]", "[CRITICA", "足した", "[NOTICE]", "[URGENT]", "[CRITICA", "[URGENT]", "[CRITICA"]);
+  // The refill text withdraws earlier warnings itself; a silent top-up needs the engine's own withdrawal.
+  assert.deepEqual(twice.users.map((u) => u.slice(0, 8)), ["t", "[URGENT]", "[CRITICA", "足した", "[NOTICE]", "[URGENT]", "[CRITICA", "利用者が予算を足", "[URGENT]", "[CRITICA"]);
   // Conversation history is strictly append-only.
   const [before, after] = [twice.model.requests[4]!.messages, twice.model.requests[12]!.messages];
   assert.deepEqual(after.slice(0, before.length), before);
@@ -739,6 +740,26 @@ test("予算: expectedUsd を使うとキャッシュ前提の並列呼び出し
 });
 
 const echo = defineTool({ name: "echo", description: "", input: z.object({ text: z.string() }), execute: ({ text }) => text });
+const parkedHunter = async (raiseUsd: number) => {
+  const budget = new Budget(1);
+  budget.setPauseHandler(async () => (budget.raise(raiseUsd), true));
+  const model = new ScriptedModel((r) => (turnOf(r) < 6 ? { calls: [{ name: "echo", input: { text: "x" } }], costUsd: 0.15 } : finish("ok")), { maxCostUsd: 0.1 });
+  const outcome = await runAgent({ id: "a", role: "hunter", subject: "", budget, budgetReserve: 0.9, system: "s", task: "t", tools: [echo, agentFinish] }, { model }, never);
+  assert.equal(outcome.status, "finished");
+  return model.requests.map((r) => r.messages.flatMap((m) => (m.role === "user" ? [m.content.slice(0, 8)] : [])));
+};
+
+test("予算: 待機中に予算が足されたら、次の呼び出しの前に[CRITICAL]の指示を取り消す", async () => {
+  const users = await parkedHunter(9);
+  // The warning is the last thing said before parking, and the very next request already withdraws it.
+  assert.deepEqual(users[6]!.slice(-2), ["[CRITICA", "利用者が予算を足"]);
+});
+
+test("予算: 足された額がわずかで上限が近いままなら、[CRITICAL]の指示を取り消さない", async () => {
+  const users = await parkedHunter(0.12);
+  assert.equal(users.at(-1)!.at(-1), "[CRITICA");
+  assert.ok(!users.at(-1)!.includes("利用者が予算を足"));
+});
 
 test("予算: 上振れの見込み(riskUsd)が収まる間だけ並列に進み、収まらなくても1件だけなら進む", async () => {
   const budget = new Budget(1);

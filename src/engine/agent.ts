@@ -170,6 +170,30 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
     return end(status, reason);
   };
 
+  const currentBudgetStage = (): number => {
+    if (budget.unlimited) return -1;
+    const remaining = budget.remainingUsd(capFraction);
+    const nextCall = estimate.expectedUsd(messages, spec.minTokens ?? DEFAULT_MIN_TOKENS);
+    const stage = crossedStage(budget.fraction(1), capFraction < 1 ? SUBAGENT_BUDGET_BANDS : ROOT_BUDGET_BANDS);
+    if (remaining < nextCall * FINAL_WRAP_UP_CALLS) return Math.max(stage, 2);
+    return remaining < nextCall * WRAP_UP_CALLS ? Math.max(stage, 1) : stage;
+  };
+  /**
+   * Reacts to a raised global limit; returns whether it was raised since the last check.
+   * Earlier budget warnings stay in the append-only history, so they must be withdrawn explicitly once they no longer hold.
+   */
+  const noticeRaisedLimit = (announced = false): boolean => {
+    if (budget.limitUsd <= seenLimitUsd) return false;
+    seenLimitUsd = budget.limitUsd;
+    const warned = budgetStage >= 0 || customWrapUpSent;
+    if (!warned || (customWrapUpSent && spec.shouldWrapUp?.() !== undefined)) return true;
+    if (budgetStage >= 0 && currentBudgetStage() >= budgetStage) return true;
+    budgetStage = -1;
+    customWrapUpSent = false;
+    if (!announced) messages.push({ role: "user", content: BUDGET_RAISED });
+    return true;
+  };
+
   onEvent?.({ type: "agent_started", agentId: spec.id, role: spec.role, subject: spec.subject, task: spec.task });
   try {
     while (turns < maxTurns) {
@@ -178,12 +202,13 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
       let response: ModelResponse;
       let intensity: Intensity;
       try {
-        ({ response, intensity } = await callModel(spec, effectiveDeps, messages, toolSpecs, estimate, truncations, { turns, lastTools }, cost, signal));
+        ({ response, intensity } = await callModel(spec, effectiveDeps, messages, toolSpecs, estimate, truncations, { turns, lastTools }, cost, noticeRaisedLimit, signal));
       } catch (error) {
         if (!spec.refill || !(error instanceof BudgetExceededError)) throw error;
         const more = await spec.refill(signal);
         if (more === undefined) throw error;
         if (more) messages.push({ role: "user", content: more });
+        noticeRaisedLimit(more !== "");
         turns--;
         continue;
       }
@@ -262,13 +287,7 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
         nextCompactAt = Math.max(baseCompactAt, context + COMPACT_STEP_TOKENS);
       }
       if (context >= contextLimit(model)) return await giveUp("turn_limit", rt("Reached the conversation length limit."));
-      // Reset budget warning stages after the global budget limit is increased.
-      if (budget.limitUsd > seenLimitUsd) {
-        seenLimitUsd = budget.limitUsd;
-        budgetStage = -1;
-        customWrapUpSent = false;
-      }
-      const minTokens = spec.minTokens ?? DEFAULT_MIN_TOKENS;
+      noticeRaisedLimit();
       const isRoot = spec.role === "chief";
       const finishList = finishers.join(" / ");
 
@@ -282,23 +301,13 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
       }
 
       // Strix-style 3-stage budget warnings (0: NOTICE, 1: URGENT, 2: CRITICAL).
-      if (!budget.unlimited) {
-        const remaining = budget.remainingUsd(capFraction);
-        const spentRatio = budget.fraction(1);
-        const bands = capFraction < 1 ? SUBAGENT_BUDGET_BANDS : ROOT_BUDGET_BANDS;
-        let nextBudgetStage = crossedStage(spentRatio, bands);
-        if (remaining < estimate.expectedUsd(messages, minTokens) * FINAL_WRAP_UP_CALLS) {
-          nextBudgetStage = Math.max(nextBudgetStage, 2);
-        } else if (remaining < estimate.expectedUsd(messages, minTokens) * WRAP_UP_CALLS) {
-          nextBudgetStage = Math.max(nextBudgetStage, 1);
-        }
-        if (nextBudgetStage > budgetStage) {
-          budgetStage = nextBudgetStage;
-          messages.push({
-            role: "user",
-            content: stageWarning("費用の上限", nextBudgetStage, isRoot, spec.wrapUp, finishList),
-          });
-        }
+      const nextBudgetStage = currentBudgetStage();
+      if (nextBudgetStage > budgetStage) {
+        budgetStage = nextBudgetStage;
+        messages.push({
+          role: "user",
+          content: stageWarning("費用の上限", nextBudgetStage, isRoot, spec.wrapUp, finishList),
+        });
       }
 
       // Strix-style 3-stage turn / context warnings (0: NOTICE, 1: URGENT, 2: CRITICAL).
@@ -329,6 +338,9 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
 const postponedText = (name: string, failed: readonly string[]) =>
   `同じ応答で呼んだ ${[...new Set(failed)].join("、")} が失敗したので、まだ終えていません。その結果を確かめ、必要ならやり直してください。やり直さないなら、もう一度 ${name} を呼べば終わります。`;
 
+const BUDGET_RAISED =
+  "利用者が予算を足したので、費用の上限が近いという前の知らせと、それに伴う指示(新しい調査をしない、すぐに終えるなど)は取り消します。やり残した作業の続きから、通常どおりツールを使って進めてください。";
+
 const TRUNCATED = "前の応答は、出力の上限(思考の分を含む)で途切れました。考えを短くまとめ、すぐにツールを呼んでください。";
 
 async function callModel(
@@ -340,6 +352,7 @@ async function callModel(
   truncations: number,
   intensityCtx: IntensityContext,
   cost: { total: number },
+  noticeRaisedLimit: () => boolean,
   signal: AbortSignal,
 ): Promise<{ response: ModelResponse; intensity: Intensity }> {
   const { budget } = spec;
@@ -355,6 +368,7 @@ async function callModel(
   let billedAttempts = 0;
   const capFraction = spec.budgetReserve ?? 1;
   for (let attempt = 1; ; attempt++) {
+    noticeRaisedLimit();
     // Shrink the output token cap only when a full-length reply would exceed the remaining finite budget.
     let maxTokens = Math.max(wanted, minTokens);
     const remaining = budget.remainingUsd(capFraction);
@@ -363,6 +377,12 @@ async function callModel(
     const maxUsd = estimate.maxUsd(messages, maxTokens);
     const expectedUsd = Math.min(maxUsd, estimate.expectedUsd(messages, maxTokens));
     const settle = await budget.reserve(maxUsd, signal, { capFraction, expectedUsd, riskUsd: estimate.fullReplyUsd(messages, maxTokens) });
+    if (noticeRaisedLimit()) {
+      // The call waited through a top-up: redo it with the withdrawn warnings and the larger output cap.
+      settle(0);
+      attempt--;
+      continue;
+    }
     let charged = 0;
     let waitMs: number;
     try {
