@@ -59,6 +59,8 @@ export type Language = "javascript" | "python" | "rust" | "go";
 export interface UnrunnablePath {
   /** Directory prefix relative to the target root ("" for root, otherwise ending with "/"). */
   prefix: string;
+  /** Directory prefixes inside `prefix` that belong to other crates and are judged on their own. */
+  except?: string[];
   /** Human-readable reason candidates under this path cannot be compiled or run. */
   reason: string;
   /** Optional language scope so multi-language repos only skip matching files. */

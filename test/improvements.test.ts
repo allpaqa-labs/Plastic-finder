@@ -32,7 +32,7 @@ import { ScriptedModel } from "../src/model/scripted.ts";
 import { type Message, ModelError } from "../src/model/types.ts";
 import { RunnerPool, Slots } from "../src/sandbox/index.ts";
 import { restoreTarget } from "../src/sandbox/machines.ts";
-import { cratePrefix, nativeCacheKeys, planNativeCacheEviction, wasmUnrunnablePaths } from "../src/sandbox/native.ts";
+import { cratePrefix, nativeCacheKeys, planNativeCacheEviction, warmCrate, wasmUnrunnablePaths } from "../src/sandbox/native.ts";
 import { startVerify } from "../src/verify-run.ts";
 import { judgeRepro } from "../src/verify/index.ts";
 import type { Trace } from "../src/verify/trace.ts";
@@ -1240,7 +1240,9 @@ test("Wasm component 等の実行不能クレートは unrunnablePaths で verif
   );
   assert.equal(cratePrefix("/work/crates/wasm-tool/Cargo.toml"), "crates/wasm-tool/");
   assert.equal(cratePrefix("/work/Cargo.toml"), "");
-  const entries = wasmUnrunnablePaths(packages);
+  const files = ["Cargo.toml", "src/lib.rs", "crates/app-core/Cargo.toml", "crates/app-core/src/lib.rs", "crates/wasm-tool/Cargo.toml", "crates/wasm-tool/src/lib.rs"]
+    .map((path) => ({ path, bytes: 1, lines: 1 }));
+  const entries = wasmUnrunnablePaths(packages, files);
   assert.equal(entries.length, 2);
   assert.equal(entries[0]!.prefix, "crates/wasm-tool/");
   assert.equal(entries[0]!.language, "rust");
@@ -1257,6 +1259,12 @@ test("Wasm component 等の実行不能クレートは unrunnablePaths で verif
   assert.equal(cannotRunCandidate("crates/wasm-tool-extra/src/lib.rs", setup), undefined);
   assert.equal(cannotRunCandidate("crates/app-core/src/lib.rs", setup), undefined);
   assert.equal(cannotRunCandidate("crates/wasm-tool/build.js", setup), undefined);
+
+  // An unrunnable root crate covers only its own files, not the workspace members below it.
+  const root = { ...setup, unrunnablePaths: [entries[1]!] };
+  assert.match(cannotRunCandidate("src/lib.rs", root) ?? "", /root-wasm/);
+  assert.equal(cannotRunCandidate("crates/app-core/src/lib.rs", root), undefined);
+  assert.match(cannotRunCandidate("crates/wasm-tool/src/lib.rs", { ...setup, unrunnablePaths: entries.toReversed() }) ?? "", /wasm-tool/);
 
   // ScanState settles candidates under unrunnablePaths immediately without spawning a verifier.
   const { project } = fakeProject({
@@ -1351,4 +1359,31 @@ test("Wasm component 等の実行不能クレートは unrunnablePaths で verif
   assert.equal(modelCalls, 0);
   assert.equal(updated.findings[0]?.openReason, "could_not_run");
   assert.match(updated.findings[0]?.verdict.reason ?? "", /wasm-tool/);
+});
+
+test("クレートは、どのターゲットもコンパイルできないときだけ実行不能とする", async () => {
+  const lib = { name: "app", kind: ["lib"], src_path: "/work/src/lib.rs" };
+  const bin = (name: string) => ({ name, kind: ["bin"], src_path: `/work/src/bin/${name}.rs` });
+  const attempt = async (results: Record<string, "ok" | "error" | "timeout">, features?: Record<string, unknown>) => {
+    const tried: string[] = [];
+    const vm = {
+      exec: async (_: string, args: readonly string[]): Promise<ExecResult> => {
+        const target = args.includes("--lib") ? "lib" : args[args.indexOf("--bin") + 1]!;
+        tried.push(target);
+        const result = results[target]!;
+        return { code: result === "ok" ? 0 : result === "error" ? 101 : null, stdout: "", stderr: result === "error" ? `error: ${target} is broken` : "", timedOut: result === "timeout" };
+      },
+      writeFile: async () => {},
+      close: async () => {},
+    };
+    const targets = Object.keys(results).map((name) => (name === "lib" ? lib : bin(name)));
+    return { tried, ...(await warmCrate(vm, { name: "app", manifest_path: "/work/Cargo.toml", targets, ...(features && { features }) }, Date.now() + 60_000, never)) };
+  };
+  assert.deepEqual(await attempt({ lib: "ok", a: "ok" }), { tried: ["lib", "a"] });
+  // A failing library must not hide binaries that still compile.
+  assert.deepEqual(await attempt({ lib: "error", a: "ok" }), { tried: ["lib", "a"], problem: "error: lib is broken", partial: true });
+  assert.deepEqual(await attempt({ lib: "error", a: "error" }), { tried: ["lib", "a"], problem: "error: lib is broken", broken: "error: lib is broken" });
+  // Optional features may still make it compile, and a timeout proves nothing.
+  assert.equal((await attempt({ lib: "error" }, { extra: [] })).broken, undefined);
+  assert.equal((await attempt({ lib: "error", a: "timeout", b: "ok" })).broken, undefined);
 });

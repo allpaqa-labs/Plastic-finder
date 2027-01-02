@@ -371,6 +371,7 @@ export const TEXTS = [
   "{0} more crates were not compiled in advance because time ran out",
   "Compiling {0} ({1} of {2})",
   "Bugs in this crate cannot be confirmed, because it does not compile here: {0}",
+  "Some bugs in this crate cannot be confirmed, because part of it does not compile here: {0}",
   "Bugs in this module cannot be confirmed, because it does not compile here: {0}",
   "{0} of {1} crates do not compile here.",
   "{0} of {1} modules do not compile here.",
