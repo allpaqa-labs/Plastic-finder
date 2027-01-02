@@ -355,14 +355,14 @@ async function callModel(
   let billedAttempts = 0;
   const capFraction = spec.budgetReserve ?? 1;
   for (let attempt = 1; ; attempt++) {
-    // Shrink output token cap only when calibrated expected cost would exceed the remaining finite budget.
+    // Shrink the output token cap only when a full-length reply would exceed the remaining finite budget.
     let maxTokens = Math.max(wanted, minTokens);
     const remaining = budget.remainingUsd(capFraction);
-    const tooMuch = () => !budget.unlimited && estimate.expectedUsd(messages, maxTokens) > remaining;
+    const tooMuch = () => !budget.unlimited && estimate.fullReplyUsd(messages, maxTokens) > remaining;
     while (maxTokens > minTokens && tooMuch()) maxTokens = Math.max(minTokens, Math.floor(maxTokens / 2));
     const maxUsd = estimate.maxUsd(messages, maxTokens);
     const expectedUsd = Math.min(maxUsd, estimate.expectedUsd(messages, maxTokens));
-    const settle = await budget.reserve(maxUsd, signal, { capFraction, expectedUsd });
+    const settle = await budget.reserve(maxUsd, signal, { capFraction, expectedUsd, riskUsd: estimate.fullReplyUsd(messages, maxTokens) });
     let charged = 0;
     let waitMs: number;
     try {

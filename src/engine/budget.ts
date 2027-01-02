@@ -9,8 +9,13 @@ const EPSILON = 1e-9;
 export interface ReserveOptions {
   /** Fraction of the global limit available to this caller (e.g., 0.90 for subagents, 1 for chief). */
   capFraction?: number;
-  /** Calibrated expected cost (reflecting prompt caching) used for reservation and concurrency throttling. Defaults to `maxUsd`. */
+  /** Calibrated expected cost (reflecting prompt caching). A call is refused only when this no longer fits. Defaults to `maxUsd`. */
   expectedUsd?: number;
+  /**
+   * Plausible upper cost (e.g. the reply using its whole output cap) held while other calls are in flight, so that
+   * concurrent overruns cannot add up past the limit. Calls wait for it but are never refused over it. Defaults to `expectedUsd`.
+   */
+  riskUsd?: number;
 }
 
 /**
@@ -90,11 +95,13 @@ export class Budget {
   /**
    * Reserve estimated cost before a model call; callers must invoke the returned function to settle actual cost.
    * Uses `expectedUsd` when supplied so prompt-cached concurrent calls are not over-throttled by worst-case `maxUsd`.
+   * Concurrent calls start only while their combined `riskUsd` fits; a call running alone needs just `expectedUsd`, so at most one call can overrun.
    * When a pause handler is installed, callers park with their conversation state intact until budget is raised or declined.
    */
   async reserve(maxUsd: number, signal: AbortSignal, options?: ReserveOptions): Promise<(actualUsd: number) => void> {
     const capFraction = options?.capFraction ?? 1;
     const holdUsd = options?.expectedUsd !== undefined ? Math.min(maxUsd, options.expectedUsd) : maxUsd;
+    const riskUsd = Math.max(holdUsd, Math.min(maxUsd, options?.riskUsd ?? holdUsd));
 
     for (;;) {
       signal.throwIfAborted();
@@ -136,8 +143,8 @@ export class Budget {
           reject(this.#exceeded(capFraction));
           return true;
         }
-        if (this.#spent + this.#inFlight + holdUsd > cap + EPSILON) return false;
-        this.#inFlight += holdUsd;
+        if (this.#inFlightCount > 0 && this.#spent + this.#inFlight + riskUsd > cap + EPSILON) return false;
+        this.#inFlight += riskUsd;
         this.#inFlightCount++;
         resolve(true);
         return true;
@@ -157,7 +164,7 @@ export class Budget {
       return (actualUsd) => {
         if (settled) return;
         settled = true;
-        this.#inFlight = Math.max(0, this.#inFlight - holdUsd);
+        this.#inFlight = Math.max(0, this.#inFlight - riskUsd);
         this.#inFlightCount = Math.max(0, this.#inFlightCount - 1);
         this.#spent += actualUsd;
         if (this.#pausing) this.#maybePrompt();

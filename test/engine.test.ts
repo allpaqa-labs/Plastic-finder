@@ -738,6 +738,41 @@ test("予算: expectedUsd を使うとキャッシュ前提の並列呼び出し
   assert.ok(Math.abs(budget.spentUsd - 0.04) < 1e-9);
 });
 
+const echo = defineTool({ name: "echo", description: "", input: z.object({ text: z.string() }), execute: ({ text }) => text });
+
+test("予算: 上振れの見込み(riskUsd)が収まる間だけ並列に進み、収まらなくても1件だけなら進む", async () => {
+  const budget = new Budget(1);
+  const options = { expectedUsd: 0.1, riskUsd: 0.45 };
+  const first = await budget.reserve(2, never, options);
+  const second = await budget.reserve(2, never, options);
+  let started = false;
+  const third = budget.reserve(2, never, options).then((settle) => ((started = true), settle));
+  await sleep(5);
+  assert.equal(started, false);
+  first(0.45);
+  await sleep(5);
+  assert.equal(started, false); // 0.45 spent + 0.45 in flight + 0.45 > 1.
+  second(0.45);
+  (await third)(0.05);
+  assert.equal(budget.inFlightUsd, 0);
+});
+
+test("予算: 並列のエージェントが出力の上限まで使っても、上限を超えない", async () => {
+  const budget = new Budget(0.1);
+  const model = new ScriptedModel(
+    (r) => ({ calls: [{ name: "echo", input: { text: "x" } }], outputTokens: turnOf(r) % 3 === 2 ? 64_000 : 500, delayMs: 1 }),
+    { prices: deepseekPrices() },
+  );
+  const outcomes = await Promise.all(
+    Array.from({ length: 6 }, (_, i) =>
+      runAgent({ id: `a${i}`, role: "hunter", subject: "", budget, system: "s", task: "t", tools: [echo, agentFinish], maxTokens: 16_000, minTokens: 8_192 }, { model }, never),
+    ),
+  );
+  assert.deepEqual(new Set(outcomes.map((o) => o.status)), new Set(["budget"]));
+  const overrun = model.maxCostUsd(0, 8_192);
+  assert.ok(budget.spentUsd > 0.08 && budget.spentUsd <= 0.1 + overrun, String(budget.spentUsd));
+});
+
 test("ツール出力上限(outputLimitBytes)は残り予算が少なくても予算連動で縮小しない", async () => {
   const seenLimits: number[] = [];
   const probe = defineTool({
