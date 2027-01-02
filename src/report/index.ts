@@ -111,7 +111,10 @@ function confirmedFinding({ candidate: c, evidence, verdict, triage }: Finding, 
 }
 
 const usd = (n: number) => `$${Number(n).toFixed(4)}`;
-const costLine = (text: Text, { spentUsd, limitUsd }: ScanReport["cost"]) => rt(text, usd(spentUsd), `$${Number(limitUsd).toFixed(2)}`);
+const hasLimit = (limitUsd: number | null | undefined): limitUsd is number =>
+  limitUsd !== null && limitUsd !== undefined && Number.isFinite(limitUsd) && limitUsd > 0;
+const costLine = (text: Text, { spentUsd, limitUsd }: ScanReport["cost"]) =>
+  hasLimit(limitUsd) ? rt(text, usd(spentUsd), `$${Number(limitUsd).toFixed(2)}`) : rt("- Cost: {0}", usd(spentUsd));
 const modelsLine = (models: readonly string[]) => rt("- Models that responded: {0}", models.map((m) => line(m, 100)).join(", ") || rt("none"));
 
 function laterVerification(v: Verification): string {

@@ -20,9 +20,12 @@ export interface UserSettings {
   scanMode: ScanMode;
   /** Worker effort (auto / medium / high / max). Default: auto. */
   workerEffort: WorkerEffort;
+  /** Optional default budget cap in USD for scans/verifications started from the TUI (null = no limit). */
+  defaultBudgetUsd?: number | null | undefined;
 }
 
 export const SCROLL_SPEED = { min: 1, max: 10, step: 1, default: 3 } as const;
+export const DEFAULT_BUDGET_OPTIONS: ReadonlyArray<number | null> = [null, 1, 5, 10, 50];
 
 export const DEFAULT_SETTINGS: Readonly<UserSettings> = {
   allowInternet: false,
@@ -32,6 +35,7 @@ export const DEFAULT_SETTINGS: Readonly<UserSettings> = {
   shortcutHints: true,
   scanMode: DEFAULT_SCAN_MODE,
   workerEffort: DEFAULT_WORKER_EFFORT,
+  defaultBudgetUsd: null,
 };
 const settingsFile = (home: string) => join(home, "settings.json");
 
@@ -49,6 +53,11 @@ const cleanScrollSpeed = (value: unknown): number => {
   if (typeof value !== "number" || !Number.isFinite(value)) return SCROLL_SPEED.default;
   return Math.max(SCROLL_SPEED.min, Math.min(SCROLL_SPEED.max, Math.round(value)));
 };
+const cleanDefaultBudget = (value: unknown): number | null => {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  return null;
+};
 
 /** Replaces missing values with defaults and clamps scrollSpeed to 1-10. An unknown scanMode is rejected. */
 export const cleanSettings = (value: Partial<Record<keyof UserSettings, unknown>> | null): UserSettings => {
@@ -62,6 +71,7 @@ export const cleanSettings = (value: Partial<Record<keyof UserSettings, unknown>
     shortcutHints: cleanBool(own("shortcutHints"), DEFAULT_SETTINGS.shortcutHints),
     scanMode: cleanScanMode(own("scanMode")),
     workerEffort: cleanWorkerEffort(own("workerEffort")),
+    defaultBudgetUsd: cleanDefaultBudget(own("defaultBudgetUsd")),
   };
 };
 

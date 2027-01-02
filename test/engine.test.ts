@@ -71,7 +71,6 @@ function team(options: {
     { maxCostUsd: options.maxCostUsd },
   );
   const budget = options.budget ?? new Budget(10);
-  const forChildren = budget.split(budget.limitUsd * 0.9);
   const coordinator = new Coordinator(
     { model, retryBaseMs: 1 },
     { maxParallel: options.maxParallel, signal: options.signal },
@@ -80,7 +79,7 @@ function team(options: {
     name: "dispatch",
     description: "",
     input: z.object({ n: z.string() }),
-    execute: ({ n }) => coordinator.spawn(n, child(n, forChildren)),
+    execute: ({ n }) => coordinator.spawn(n, { ...child(n, budget), budgetReserve: 0.9 }),
   });
   return { model, budget, run: () => coordinator.run({ role: "chief", subject: "", system: "chief", task: "scan", budget, tools: [dispatch] }) };
 }
@@ -157,14 +156,17 @@ test("課金されたか不明な失敗は、最大額を使ったとみなす",
   assert.equal(budget.spentUsd, 0.01);
 });
 
-test("上限の8割でまとめを促し、上限に達したら budget で終わる", async () => {
+test("上限が近づくと3段階(NOTICE/URGENT/CRITICAL)でまとめを促し、上限に達したら budget で終わる", async () => {
   const budget = new Budget(1);
   const s = solo(() => ({ costUsd: 0.01, calls: [{ name: "echo", input: { text: "x" } }] }), budget);
   const outcome = await s.run(never, 1000);
   assert.equal(outcome.status, "budget");
   assert.ok(budget.spentUsd <= 1 + 1e-9);
-  const notices = s.model.requests.at(-1)!.messages.filter((m) => m.role === "user" && m.content.includes("費用の上限"));
-  assert.equal(notices.length, 1);
+  const notices = s.model.requests.at(-1)!.messages.filter((m) => m.role === "user" && m.content.includes("費用の上限")).map((m) => m.content);
+  assert.equal(notices.length, 3);
+  assert.match(notices[0]!, /^\[NOTICE\]/);
+  assert.match(notices[1]!, /^\[URGENT\]/);
+  assert.match(notices[2]!, /^\[CRITICAL\]/);
 });
 
 test("予算: 並列に確保しても上限を超えず、空きを待ってから進む", async () => {
@@ -188,21 +190,15 @@ test("予算: 待っている間に停止できる", async () => {
   await assert.rejects(waiting, /停止/);
 });
 
-test("予算: 切り出した分は親の上限に収まり、残りは戻って別の枠へ移せる", async () => {
-  const root = new Budget(1);
-  const a = root.split(0.7);
-  const b = root.split(0.3);
-  assert.throws(() => root.split(0.01), BudgetExceededError);
-  const agent = a.split(0.5);
-  (await agent.reserve(0.2, never))(0.1);
-  assert.ok(Math.abs(root.spentUsd - 0.1) < 1e-9);
-  assert.throws(() => a.moveTo(b, 0.3), BudgetExceededError);
-  agent.close();
-  agent.close(); // Closing twice must not settle funds twice.
-  assert.ok(Math.abs(a.freeUsd - 0.6) < 1e-9);
-  a.moveTo(b, 0.6);
-  assert.ok(Math.abs(b.freeUsd - 0.9) < 1e-9 && a.freeUsd < 1e-9);
-  assert.ok(Math.abs(root.spentUsd + a.freeUsd + b.freeUsd - 1) < 1e-9);
+test("予算: 無制限(既定)では待たずに進み、消費額だけを記録する", async () => {
+  const budget = new Budget();
+  assert.equal(budget.unlimited, true);
+  assert.equal(budget.remainingUsd(), Infinity);
+  const s1 = await budget.reserve(100, never);
+  const s2 = await budget.reserve(100, never);
+  s1(0.25);
+  s2(0.5);
+  assert.ok(Math.abs(budget.spentUsd - 0.75) < 1e-9);
 });
 
 test("1回分の確保額より小さい上限でも、固まらずに budget で終わる", async () => {
@@ -386,47 +382,40 @@ test("ツールの結果は、それを含む要求に応答があって初め�
   assert.deepEqual([outcome.status, seenAt], ["budget", []]);
 });
 
-test("予算: 枠は見込み額で、全体の上限は最大額で守る", async () => {
-  const root = new Budget(1);
-  const a = root.split(0.2);
-  const chief = root.split(0.1);
-  root.protect(chief, 0.1);
-  // Calls proceed if the expected cost fits the slice, even when maxCost exceeds it.
-  const settle = await a.reserve(0.5, never, 0.1);
-  // Wait while the sum of in-flight max costs would exceed the global remaining budget.
+test("予算: サブエージェントは90%上限で止まり、残り10%をchief用に残す", async () => {
+  const budget = new Budget(1);
+  const settle = await budget.reserve(0.5, never, { capFraction: 0.9 });
   let started = false;
-  const other = root.split(0.2).reserve(0.5, never, 0.1).then((s) => ((started = true), s));
+  const other = budget.reserve(0.5, never, { capFraction: 0.9 }).then((s) => ((started = true), s));
   await sleep(5);
   assert.equal(started, false);
-  settle(0.3); // Overruns beyond expected cost still count toward global spend.
-  (await other)(0);
-  assert.ok(Math.abs(root.spentUsd - 0.3) < 1e-9);
-  await assert.rejects(a.reserve(0.01, never), BudgetExceededError);
-  // Protected funds can only be spent by their owner.
-  const c = root.split(0.3);
-  await assert.rejects(c.reserve(0.65, never, 0.1), BudgetExceededError);
-  (await chief.reserve(0.65, never, 0.05))(0);
+  settle(0.3);
+  (await other)(0.55);
+  assert.ok(Math.abs(budget.spentUsd - 0.85) < 1e-9);
+  // 0.85 + 0.08 = 0.93 > 0.90: subagent is rejected while chief (capFraction = 1) still fits.
+  await assert.rejects(budget.reserve(0.08, never, { capFraction: 0.9 }), BudgetExceededError);
+  (await budget.reserve(0.08, never))(0.08);
+  assert.ok(Math.abs(budget.spentUsd - 0.93) < 1e-9);
 });
 
 test("予算: 並列の呼び出しが毎回最大額を使っても、全体の上限は超えない", async () => {
-  const root = new Budget(1);
-  const agents = Array.from({ length: 8 }, () => root.split(0.125));
+  const budget = new Budget(1);
   await Promise.all(
-    agents.map(async (b) => {
+    Array.from({ length: 8 }, async () => {
       for (;;) {
         let settle: (usd: number) => void;
         try {
-          settle = await b.reserve(0.09, never, 0.01);
+          settle = await budget.reserve(0.09, never);
         } catch {
           return;
         }
         await sleep(1);
         settle(0.09);
-        assert.ok(root.spentUsd <= 1 + 1e-9);
+        assert.ok(budget.spentUsd <= 1 + 1e-9);
       }
     }),
   );
-  assert.ok(root.spentUsd > 0.8 && root.spentUsd <= 1 + 1e-9, String(root.spentUsd));
+  assert.ok(budget.spentUsd > 0.8 && budget.spentUsd <= 1 + 1e-9, String(budget.spentUsd));
 });
 
 test("見積もり: 実測から学び、最大額は日本語や密なコードでも実際を下回らない", () => {
@@ -519,42 +508,18 @@ test("順番が来てから作る子: 予算が足りなければ、始めずに
   assert.equal(model.requests.length, 0);
 });
 
-test("予算: 待っている呼び出しが借りても、確保は1回だけ", async () => {
-  const root = new Budget(10);
-  const [pool, spare] = [root.split(1), root.split(9)];
-  const child = pool.split(1);
-  child.lender = {
-    available: () => spare.freeUsd,
-    lend: (usd) => {
-      spare.moveTo(pool, usd + 1); // Triggers a retry of the waiting reserve() call.
-      child.grow(usd + 1);
-    },
-  };
-  const { signal } = new AbortController();
-  const first = await child.reserve(0.8, signal);
-  const second = child.reserve(0.7, signal); // Waits until the first call settles.
-  first(0.8);
-  (await second)(0.1);
-  assert.equal(root.spentUsd.toFixed(3), "0.900");
-  assert.equal(child.freeUsd.toFixed(3), (child.limitUsd - 0.9).toFixed(3));
-});
-
-test("予算: 全体の上限を増やすと、待っている呼び出しが進む。増やせるのは根だけ", async () => {
-  const root = new Budget(1);
-  const [a, b] = [root.split(0.5), root.split(0.5)];
-  const settle = await a.reserve(0.8, never, 0.1);
+test("予算: 全体の上限を増やすと、待っている呼び出しが進む", async () => {
+  const budget = new Budget(1);
+  const settle = await budget.reserve(0.8, never);
   let started = false;
-  const waiting = b.reserve(0.8, never, 0.1).then((s) => ((started = true), s));
+  const waiting = budget.reserve(0.8, never).then((s) => ((started = true), s));
   await Promise.resolve();
   assert.equal(started, false);
-  root.raise(1);
+  budget.raise(1);
   (await waiting)(0.8);
   settle(0.8);
-  assert.deepEqual([b.totalUsd, root.freeUsd], [2, 1]);
-  a.grow(root.freeUsd);
-  assert.equal(a.limitUsd, 1.5);
-  assert.throws(() => a.raise(1));
-  for (const bad of [0, -1, NaN, Infinity]) assert.throws(() => root.raise(bad));
+  assert.deepEqual([budget.limitUsd, Number(budget.remainingUsd().toFixed(2))], [2, 0.4]);
+  for (const bad of [0, -1, NaN, Infinity]) assert.throws(() => budget.raise(bad));
 });
 
 test("費用が足りなくなったら refill を待ち、足されれば続け、まとめの指示も出し直す", async () => {
@@ -579,7 +544,7 @@ test("費用が足りなくなったら refill を待ち、足されれば続け
   const twice = await run([{ usd: 0.05, text: "足した" }, { usd: 0.03, text: "" }]);
   assert.equal(twice.outcome.status, "budget");
   assert.deepEqual([twice.model.requests.length, twice.outcome.turns], [13, 14]);
-  assert.deepEqual(twice.users.map((u) => u.slice(0, 5)), ["t", "費用の上限", "残り予算が", "足した", "費用の上限", "残り予算が", "費用の上限", "残り予算が"]);
+  assert.deepEqual(twice.users.map((u) => u.slice(0, 8)), ["t", "[URGENT]", "[CRITICA", "足した", "[NOTICE]", "[URGENT]", "[CRITICA", "[URGENT]", "[CRITICA"]);
   // Conversation history is strictly append-only.
   const [before, after] = [twice.model.requests[4]!.messages, twice.model.requests[12]!.messages];
   assert.deepEqual(after.slice(0, before.length), before);
@@ -636,25 +601,24 @@ test("一時停止: 再試行を待つ間に止めると、再開するまで呼
 
 test("chiefの費用が尽きても、動いている子が終わるまで待ってから refill を呼ぶ", async () => {
   const log: string[] = [];
-  const root = new Budget(1);
-  const [forChief, forChild] = [root.split(0.02), root.split(0.5)];
+  const budget = new Budget(0.03);
   const release = Promise.withResolvers<void>();
   const model = new ScriptedModel(async (r) => {
     if (r.messages[0]!.content === "hunter") {
       await release.promise;
-      return finish("ok");
+      return { ...finish("ok"), costUsd: 0.01 };
     }
     if (turnOf(r) === 0) return { calls: [{ name: "dispatch", input: {} }], costUsd: 0.01 };
     // chief runs out on the next call; the child only becomes runnable afterward.
     if (turnOf(r) === 1) setImmediate(() => (log.push("子が動く"), release.resolve()));
-    return { calls: [{ name: "agents_wait2", input: {} }], costUsd: 0.01 };
+    return { calls: [{ name: "agents_wait2", input: {} }], costUsd: 0.015 };
   });
   const coordinator: Coordinator = new Coordinator(
     { model, onEvent: (e) => e.type === "agent_ended" && log.push(`${e.agentId} ${e.outcome.status}`) },
     { maxParallel: 1, refill: async () => (log.push("refill"), undefined) },
   );
-  const dispatch = defineTool({ name: "dispatch", description: "", input: z.object({}), execute: () => coordinator.spawn("x", child("x", forChild)) });
-  await coordinator.run({ role: "chief", subject: "", system: "chief", task: "t", budget: forChief, tools: [dispatch] });
+  const dispatch = defineTool({ name: "dispatch", description: "", input: z.object({}), execute: () => coordinator.spawn("x", child("x", budget)) });
+  await coordinator.run({ role: "chief", subject: "", system: "chief", task: "t", budget, tools: [dispatch] });
   assert.deepEqual(log, ["子が動く", "agent-1 finished", "refill", "chief budget"]);
 });
 
@@ -677,15 +641,14 @@ test("検証の列は別に数え、調査の列が埋まっていても待た�
     return finish("ok");
   });
   const budget = new Budget(10);
-  const pool = budget.split(9);
   const coordinator = new Coordinator({ model }, { maxParallel: 2 });
   const dispatch = defineTool({
     name: "dispatch",
     description: "",
     input: z.object({}),
     execute: () => {
-      for (let i = 0; i < 5; i++) coordinator.spawn(`w${i}`, child("work", pool));
-      for (let i = 0; i < 5; i++) coordinator.spawn(`v${i}`, child("verify", pool), undefined, "verify");
+      for (let i = 0; i < 5; i++) coordinator.spawn(`w${i}`, child("work", budget));
+      for (let i = 0; i < 5; i++) coordinator.spawn(`v${i}`, child("verify", budget), undefined, "verify");
       return "ok";
     },
   });
@@ -693,32 +656,6 @@ test("検証の列は別に数え、調査の列が埋まっていても待た�
   assert.equal(result.chief.status, "finished");
   assert.deepEqual(result.children.map((c) => c.status), Array(10).fill("finished"));
   assert.deepEqual(most, { work: 2, verify: 2 });
-});
-
-test("予算: 借りる先がほかの呼び出しでふさがっているだけなら、断らずに待つ。終わっても足りなければ断る", async () => {
-  const root = new Budget(10);
-  const [pool, spare] = [root.split(1), root.split(1)];
-  const child = pool.split(1);
-  child.lender = {
-    available: () => spare.freeUsd,
-    pending: () => spare.callingUsd,
-    lend: (usd) => {
-      const amount = Math.min(usd, spare.freeUsd);
-      spare.moveTo(pool, amount);
-      child.grow(amount);
-    },
-  };
-  (await child.reserve(0.9, never))(0.9);
-  const other = await spare.reserve(1, never);
-  const waiting = child.reserve(0.5, never);
-  other(0.2);
-  (await waiting)(0.5);
-  assert.equal(root.spentUsd.toFixed(3), "1.600");
-
-  const last = await spare.reserve(spare.freeUsd, never);
-  const refused = assert.rejects(child.reserve(0.3, never), BudgetExceededError);
-  last(0.4);
-  await refused;
 });
 
 // ───── Failure concurrent with agent_finish ─────
@@ -763,13 +700,62 @@ test("終了を断った後に続けられなくなったら、断った終了�
   assert.equal((await stopped.run(c.signal)).status, "stopped");
 });
 
-test("やり取りの上限が近づくと8割でまとめを促し、残り2ターンで最終警告を出す", async () => {
+test("やり取りの上限が近づくと段階的に警告を出し、残り2ターンでCRITICALを出す", async () => {
   const s = solo(() => ({ calls: [{ name: "echo", input: { text: "x" } }] }));
   const outcome = await s.run(never, 10);
   assert.equal(outcome.status, "turn_limit");
   const msgs = s.model.requests.at(-1)!.messages.filter((m) => m.role === "user").map((m) => m.content);
-  assert.ok(msgs.some((m) => m.includes("やり取りの上限が近づいています")), msgs.join("\n"));
-  assert.ok(msgs.some((m) => m.includes("次の応答が最後になる見込みです")), msgs.join("\n"));
+  assert.ok(msgs.some((m) => m.startsWith("[NOTICE]") && m.includes("やり取りの上限")), msgs.join("\n"));
+  assert.ok(msgs.some((m) => m.startsWith("[CRITICAL]") && m.includes("次の応答が最後になる見込みです")), msgs.join("\n"));
+});
+
+test("予算: サブエージェントはポーズハンドラでコンテキストを保持したまま待機し、予算追加で続きから再開する", async () => {
+  const budget = new Budget(0.1);
+  let prompts = 0;
+  budget.setPauseHandler(async () => {
+    prompts++;
+    budget.raise(0.1);
+    return true;
+  });
+  const first = await budget.reserve(0.08, never, { capFraction: 0.9 });
+  first(0.08);
+  // 0.08 + 0.05 > 0.09 -> parks until pause handler raises the limit to 0.2 (cap 0.18), then succeeds without throwing.
+  const second = await budget.reserve(0.05, never, { capFraction: 0.9 });
+  second(0.05);
+  assert.equal(prompts, 1);
+  assert.ok(Math.abs(budget.spentUsd - 0.13) < 1e-9);
+});
+
+test("予算: expectedUsd を使うとキャッシュ前提の並列呼び出しが最悪見積もり(maxUsd)で過剰に弾かれない", async () => {
+  const budget = new Budget(0.1);
+  // Worst-case maxUsd is 0.08 each (0.16 > 0.10), but expectedUsd (cached) is 0.02 each (0.04 <= 0.09).
+  const [r1, r2] = await Promise.all([
+    budget.reserve(0.08, never, { capFraction: 0.9, expectedUsd: 0.02 }),
+    budget.reserve(0.08, never, { capFraction: 0.9, expectedUsd: 0.02 }),
+  ]);
+  r1(0.02);
+  r2(0.02);
+  assert.ok(Math.abs(budget.spentUsd - 0.04) < 1e-9);
+});
+
+test("ツール出力上限(outputLimitBytes)は残り予算が少なくても予算連動で縮小しない", async () => {
+  const seenLimits: number[] = [];
+  const probe = defineTool({
+    name: "probe",
+    description: "",
+    input: z.object({}),
+    execute: (_input, ctx) => {
+      seenLimits.push(ctx.output?.totalBytes ?? -1);
+      return "ok";
+    },
+  });
+  const model = new ScriptedModel((r) => (turnOf(r) === 0 ? { calls: [{ name: "probe", input: {} }], costUsd: 0.005 } : finish("ok")));
+  // Tiny finite budget ($0.02) vs unlimited budget should yield the exact same outputLimitBytes.
+  await runAgent({ id: "a1", role: "hunter", subject: "", budget: new Budget(0.02), system: "s", task: "t", tools: [probe, agentFinish] }, { model }, never);
+  await runAgent({ id: "a2", role: "hunter", subject: "", budget: new Budget(Infinity), system: "s", task: "t", tools: [probe, agentFinish] }, { model }, never);
+  assert.equal(seenLimits.length, 2);
+  assert.ok(seenLimits[0]! > 0);
+  assert.equal(seenLimits[0], seenLimits[1]);
 });
 
 test("ツール出力の切り詰め時にサロゲートペアを分断しない", async () => {

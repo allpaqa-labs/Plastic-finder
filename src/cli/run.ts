@@ -51,9 +51,9 @@ export interface CliDeps {
   exit: (code: number) => void;
 }
 
-const SCAN_OPTS = ["budget", "parallel", "out", "yes", "plain", "provider", "base-url", "model", "prices", "allow-internet", "mode", "effort"];
-const VERIFY_OPTS = ["budget", "parallel", "yes", "plain", "provider", "base-url", "model", "prices", "id", "severity", "allow-internet", "effort"];
-const START_OPTS = ["parallel", "out", "yes", "provider", "base-url", "model", "prices", "allow-internet", "mode", "effort"];
+const SCAN_OPTS = ["budget", "parallel", "max-turns", "out", "yes", "plain", "provider", "base-url", "model", "prices", "allow-internet", "mode", "effort"];
+const VERIFY_OPTS = ["budget", "parallel", "max-turns", "yes", "plain", "provider", "base-url", "model", "prices", "id", "severity", "allow-internet", "effort"];
+const START_OPTS = ["parallel", "max-turns", "out", "yes", "provider", "base-url", "model", "prices", "allow-internet", "mode", "effort"];
 const ALLOWED_OPTIONS: Record<string, readonly string[]> = {
   "": START_OPTS,
   scan: SCAN_OPTS,
@@ -88,6 +88,7 @@ export async function run(argv: readonly string[], deps: CliDeps): Promise<numbe
         options: {
           budget: { type: "string" },
           parallel: { type: "string" },
+          "max-turns": { type: "string" },
           out: { type: "string" },
           yes: { type: "boolean" },
           provider: { type: "string" },

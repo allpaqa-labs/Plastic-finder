@@ -197,7 +197,12 @@ function needsConsent(s: State): boolean {
   }
 }
 
-function startChoosing(s: State, plan: Plan): State {
+function defaultBudgetUsd(s: State): number {
+  const configured = s.source.settings?.().defaultBudgetUsd;
+  return configured != null && Number.isFinite(configured) && configured > 0 ? configured : Infinity;
+}
+
+function startChoosing(s: State, plan: Plan, budgetUsd?: number): State {
   const models = s.source.models?.();
   const hasModels = Boolean(models && models.options.length > 0);
   const hasDepth = plan.kind === "scan";
@@ -206,15 +211,12 @@ function startChoosing(s: State, plan: Plan): State {
   const steps: AskStep[] = [
     ...(hasModels ? (["model"] as const) : []),
     ...(hasDepth ? (["depth", "effort"] as const) : []),
-    "budget",
     ...(needsConsent(s) ? (["consent"] as const) : []),
   ];
-  const choosing = hasModels
-    ? askModel(plan, models!, steps, currentMode, currentEffort)
-    : hasDepth
-      ? askDepth(plan, currentMode!, steps, undefined, currentEffort)
-      : askBudget(plan, steps);
-  return { ...s, choosing };
+  const explicitBudget = budgetUsd ?? 0;
+  if (hasModels) return { ...s, choosing: { ...askModel(plan, models!, steps, currentMode, currentEffort), budgetUsd: explicitBudget } };
+  if (hasDepth) return { ...s, choosing: { ...askDepth(plan, currentMode!, steps, undefined, currentEffort), budgetUsd: explicitBudget } };
+  return begin(s, plan, budgetUsd ?? defaultBudgetUsd(s));
 }
 
 /** Opens the selected past run, or starts the pre-flight wizard for the typed folder/GitHub URL. */
@@ -238,7 +240,7 @@ const jobName = ({ kind }: { kind: Live["kind"] | Plan["kind"] }) => t(kind === 
 export function scan(s: State, target: string, budgetUsd: number, mode?: ScanMode | undefined): State {
   const empty: ScanReport = {
     runId: "", target, startedAt: "", finishedAt: "", complete: false, summary: "", overview: "", plan: null, units: [], findings: [], coverage: [], excluded: [],
-    setup: { languages: [], ready: false, notes: [] }, cost: { limitUsd: budgetUsd, spentUsd: 0 }, models: [],
+    setup: { languages: [], ready: false, notes: [] }, cost: { limitUsd: Number.isFinite(budgetUsd) ? budgetUsd : null, spentUsd: 0 }, models: [],
     ...(mode && { mode }),
   };
   return {
@@ -460,8 +462,14 @@ export function finish(s: State, saved: ScanReport): State {
       ...(report.complete || live.stopping ? [] : [t("Not all of the work was done. The summary shows what is missing.")]),
     ]);
     if (!live.verifyUsd || live.stopping) return done;
-    const ready = verify(done);
-    const next = ready.choosing ? begin({ ...ready, choosing: undefined }, ready.choosing.plan, live.verifyUsd) : ready;
+    let ids: string[];
+    try {
+      ids = done.source.unverified(done.run!.id);
+    } catch (error) {
+      return { ...done, notice: [...done.notice, t("The candidates could not be read"), reason(error)] };
+    }
+    if (!ids.length) return { ...done, notice: [...done.notice, t("No unverified candidates are left in this run")] };
+    const next = begin(done, { kind: "verify", ids }, live.verifyUsd);
     return next.live || next.choosing || next.setup ? next : { ...done, notice: [...done.notice, ...next.notice] };
   }
   const changed = Number(report.verifications?.at(-1)?.changedFiles ?? 0);
@@ -759,38 +767,38 @@ export function press(before: State, key: string): State | undefined {
         const refreshed = s.source.models?.() ?? models;
         if (steps.includes("depth")) {
           const currentMode = mode ?? normalizeScanMode(s.source.settings?.().scanMode, DEFAULT_SCAN_MODE);
-          return { ...s, choosing: askDepth(plan, currentMode, steps, refreshed, effort) };
+          return { ...s, choosing: { ...askDepth(plan, currentMode, steps, refreshed, effort), budgetUsd } };
         }
-        return { ...s, choosing: askBudget(plan, steps, { mode, effort, models: refreshed }) };
+        return begin({ ...s, choosing: { ...s.choosing, models: refreshed } }, plan, budgetUsd || defaultBudgetUsd(s), "", mode);
       }
       if ("effort" in next) {
         const cur = s.source.settings?.();
         if (cur && cur.workerEffort !== next.effort) s.source.setSettings?.({ ...cur, workerEffort: next.effort });
-        return { ...s, choosing: askBudget(plan, steps, { mode, effort: next.effort, models }) };
+        return begin({ ...s, choosing: { ...s.choosing, effort: next.effort } }, plan, budgetUsd || defaultBudgetUsd(s), "", mode);
       }
       const cur = s.source.settings?.();
       if (cur && cur.scanMode !== next.mode) s.source.setSettings?.({ ...cur, scanMode: next.mode });
       const currentEffort = effort ?? normalizeWorkerEffort(s.source.settings?.().workerEffort, DEFAULT_WORKER_EFFORT);
-      return { ...s, choosing: askEffort(plan, currentEffort, steps, { mode: next.mode, models }) };
+      return { ...s, choosing: { ...askEffort(plan, currentEffort, steps, { mode: next.mode, models }), budgetUsd } };
     }
     if (next === "back") {
       const prev = previousStep(s.choosing);
-      if (prev === "model" && models) return { ...s, choosing: askModel(plan, models, steps, mode, effort) };
+      if (prev === "model" && models) return { ...s, choosing: { ...askModel(plan, models, steps, mode, effort), budgetUsd } };
       if (prev === "depth") {
         const currentMode = mode ?? normalizeScanMode(s.source.settings?.().scanMode, DEFAULT_SCAN_MODE);
-        return { ...s, choosing: askDepth(plan, currentMode, steps, models, effort) };
+        return { ...s, choosing: { ...askDepth(plan, currentMode, steps, models, effort), budgetUsd } };
       }
       if (prev === "effort") {
         const currentEffort = effort ?? normalizeWorkerEffort(s.source.settings?.().workerEffort, DEFAULT_WORKER_EFFORT);
-        return { ...s, choosing: askEffort(plan, currentEffort, steps, { mode, models }) };
+        return { ...s, choosing: { ...askEffort(plan, currentEffort, steps, { mode, models }), budgetUsd } };
       }
-      if (prev === "budget") return { ...s, choosing: askBudget(plan, steps, { mode, effort, models }) };
+      if (prev === "budget") return { ...s, choosing: { ...askBudget(plan, steps, { mode, effort, models }), budgetUsd } };
       return s;
     }
     return next === "cancel"
       ? { ...s, choosing: undefined }
       : next === "agree"
-        ? begin(s, plan, budgetUsd, consent!.host, mode)
+        ? begin(s, plan, budgetUsd || defaultBudgetUsd(s), consent!.host, mode)
         : begin(s, plan, next, "", mode);
   }
   const menu = matching(s);

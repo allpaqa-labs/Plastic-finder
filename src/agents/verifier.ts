@@ -211,10 +211,11 @@ export function verifierSpec(state: VerifierHost, c: CandidateState, budget: Bud
       candidateClose(state, c, reads),
     ],
     budget,
+    budgetReserve: state.budgetReserve,
     intensity: c.effort ?? resolveWorkerEffort(state.workerEffort),
     maxTokens: 16_000,
     minTokens: 8_192,
-    maxTurns: modeProfile.verifierMaxTurns,
+    maxTurns: state.maxTurns ?? modeProfile.verifierMaxTurns,
     wrapUp: "再現コードがほぼできていれば evidence_submit、そうでなければ candidate_close の open (openReason も書く)で終えてください。",
   };
 }

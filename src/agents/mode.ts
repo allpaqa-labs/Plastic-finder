@@ -5,12 +5,6 @@ export const SCAN_MODE_ORDER: readonly ScanMode[] = ["quick", "standard", "deep"
 export const DEFAULT_SCAN_MODE: ScanMode = "standard";
 
 export interface ScanModeProfile {
-  /** Share of total budget allocated evenly by code size. */
-  evenShare: number;
-  /** Share of total budget allocated by riskWeight. */
-  riskShare: number;
-  /** Share of total budget reserved for verification. */
-  verifyShare: number;
   /** Maximum fraction of non-test code lines that the plan may exclude. */
   maxExcludedCode: number;
   /** Soft cap on suggested work units during planning (Infinity for deep). */
@@ -29,15 +23,10 @@ export interface ScanModeProfile {
   hunterMaxTurns: (fileCount: number) => number;
   /** Maximum turns for a verifier agent. */
   verifierMaxTurns: number;
-  /** Default selected index in the setup wizard's budget preset list ([1, 5, 10, 50]). */
-  defaultBudgetIndex: number;
 }
 
 export const SCAN_MODES: Readonly<Record<ScanMode, ScanModeProfile>> = {
   quick: {
-    evenShare: 0.25,
-    riskShare: 0.45,
-    verifyShare: 0.2,
     maxExcludedCode: 0.9,
     maxSuggestedUnits: 8,
     unitLineMultiplier: 3,
@@ -47,12 +36,8 @@ export const SCAN_MODES: Readonly<Record<ScanMode, ScanModeProfile>> = {
     maxMappers: 2,
     hunterMaxTurns: (fileCount) => Math.min(35, Math.max(20, fileCount + 8)),
     verifierMaxTurns: 25,
-    defaultBudgetIndex: 0,
   },
   standard: {
-    evenShare: 0.4,
-    riskShare: 0.35,
-    verifyShare: 0.15,
     maxExcludedCode: 0.65,
     maxSuggestedUnits: 20,
     unitLineMultiplier: 1.5,
@@ -62,12 +47,8 @@ export const SCAN_MODES: Readonly<Record<ScanMode, ScanModeProfile>> = {
     maxMappers: 4,
     hunterMaxTurns: (fileCount) => Math.min(60, Math.max(35, fileCount + 12)),
     verifierMaxTurns: 40,
-    defaultBudgetIndex: 1,
   },
   deep: {
-    evenShare: 0.5,
-    riskShare: 0.25,
-    verifyShare: 0.15,
     maxExcludedCode: 0.5,
     maxSuggestedUnits: Infinity,
     unitLineMultiplier: 1,
@@ -77,7 +58,6 @@ export const SCAN_MODES: Readonly<Record<ScanMode, ScanModeProfile>> = {
     maxMappers: 8,
     hunterMaxTurns: (fileCount) => Math.min(80, Math.max(40, fileCount + 15)),
     verifierMaxTurns: 50,
-    defaultBudgetIndex: 2,
   },
 };
 

@@ -137,8 +137,8 @@ function start(
 ): ScanJob {
   const { context, store, connection, reportLanguage: language } = host;
   const { deps, home, options, redact } = context;
-  if (!(budgetUsd > 0) || !Number.isFinite(budgetUsd)) throw new UsageError(rt("The budget must be a positive number."));
-  const { maxParallel } = parseLimits(options);
+  if (budgetUsd !== Infinity && (!(budgetUsd > 0) || !Number.isFinite(budgetUsd))) throw new UsageError(rt("The budget must be a positive number."));
+  const { maxParallel, maxTurns } = parseLimits(options);
   const startedAt = resuming?.prior.startedAt ?? new Date().toISOString();
   const runId = resuming?.runId ?? `${startedAt.slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}-${randomBytes(3).toString("hex")}`;
   // Keep downloaded source with the run so later verification or resume can use it.
@@ -165,10 +165,11 @@ function start(
       store.saveProgress(runId, { ...(live?.snapshot() ?? empty()), summary: live ? "" : (resuming?.prior.summary ?? about), ...(origin && { origin }) });
     }),
   );
+  const finiteLimit = Number.isFinite(budgetUsd) ? budgetUsd : null;
   if (resuming) {
-    store.reopenRun?.(runId, resuming.prior.cost.spentUsd + budgetUsd);
+    store.reopenRun?.(runId, finiteLimit === null ? null : resuming.prior.cost.spentUsd + finiteLimit);
   } else {
-    store.createRun({ id: runId, target, startedAt, limitUsd: budgetUsd });
+    store.createRun({ id: runId, target, startedAt, limitUsd: finiteLimit });
   }
   try {
     markProcess(store, runId);
@@ -210,7 +211,7 @@ function start(
       coverage: [],
       excluded: project?.excluded ?? [],
       setup: project?.setup ?? { languages: [], ready: false, notes: [] },
-      cost: { limitUsd: live?.snapshot().cost.limitUsd ?? budgetUsd, spentUsd: connection.spent() },
+      cost: { limitUsd: live?.snapshot().cost.limitUsd ?? finiteLimit, spentUsd: connection.spent() },
       models: [...connection.models],
       summarized: false,
       language,
@@ -250,7 +251,7 @@ function start(
             store,
           },
           {
-            runId, target, budgetUsd, maxParallel, signal, onEvent: emit, gate,
+            runId, target, budgetUsd, maxParallel, ...(maxTurns !== undefined && { maxTurns }), signal, onEvent: emit, gate,
             ...(resuming
               ? { resumeFrom: resuming.prior, ...(parseWorkerEffort(options.effort) && { workerEffort: parseWorkerEffort(options.effort) }) }
               : { mode: mode ?? host.scanMode, workerEffort: host.workerEffort }),

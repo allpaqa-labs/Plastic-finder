@@ -1,10 +1,11 @@
 // Settings modal opened via /setting (based on OpenCode CLI DialogConfig + DialogSelect).
 import { SCAN_MODE_ORDER } from "../agents/mode.ts";
 import { WORKER_EFFORTS } from "../model/intensity.ts";
-import { SCROLL_SPEED, type UserSettings } from "../cli/settings.ts";
+import { DEFAULT_BUDGET_OPTIONS, SCROLL_SPEED, type UserSettings } from "../cli/settings.ts";
 import { t, type Text } from "../i18n/index.ts";
 import { depthLabel, effortLabel } from "./ask.ts";
 import { type DialogSelectOption, renderDialogSelect } from "./dialog.ts";
+import { usd } from "./run.ts";
 import type { Look } from "./screen.ts";
 import type { ProviderSettings } from "./setup.ts";
 import { KEY } from "./terminal.ts";
@@ -115,6 +116,22 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
         ? (raw + WORKER_EFFORTS.length) % WORKER_EFFORTS.length
         : Math.max(0, Math.min(WORKER_EFFORTS.length - 1, raw));
       return { ...settings, workerEffort: WORKER_EFFORTS[next]! };
+    },
+  },
+  {
+    key: "defaultBudgetUsd",
+    section: "Scan",
+    label: "Default budget",
+    display: ({ defaultBudgetUsd }) => (defaultBudgetUsd != null && Number.isFinite(defaultBudgetUsd) && defaultBudgetUsd > 0 ? usd(defaultBudgetUsd) : t("No limit")),
+    tone: ({ defaultBudgetUsd }) => (defaultBudgetUsd != null && defaultBudgetUsd > 0 ? "accent" : "dim"),
+    step: (settings, direction, wrap) => {
+      const cur = settings.defaultBudgetUsd ?? null;
+      const current = Math.max(0, DEFAULT_BUDGET_OPTIONS.indexOf(cur));
+      const raw = current + direction;
+      const next = wrap
+        ? (raw + DEFAULT_BUDGET_OPTIONS.length) % DEFAULT_BUDGET_OPTIONS.length
+        : Math.max(0, Math.min(DEFAULT_BUDGET_OPTIONS.length - 1, raw));
+      return { ...settings, defaultBudgetUsd: DEFAULT_BUDGET_OPTIONS[next]! };
     },
   },
 ];

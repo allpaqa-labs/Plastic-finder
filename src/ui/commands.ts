@@ -188,6 +188,11 @@ export function executeCommand(before: State, line: string, actions: CommandActi
       const row = groupedFindings(s)[s.selected.index];
       return row ? actions.verify(s, undefined, [row.id]) : { ...s, notice: [t("Select a finding first")] };
     }
+    if (/^\$?\d+(?:\.\d+)?$/.test(target)) {
+      const amount = Number(target.replace(/^\$/, ""));
+      if (!(amount > 0) || !Number.isFinite(amount)) return { ...s, notice: [t("Enter a positive amount, such as /verify 1")] };
+      return actions.verify(s, amount);
+    }
     if (target) return actions.verify(s, undefined, target.split(",").map((x) => x.trim()).filter(Boolean));
     return actions.verify(s);
   }

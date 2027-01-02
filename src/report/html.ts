@@ -172,7 +172,7 @@ ${section("Run", facts([
     ["Started", escape(localTime(report.startedAt))],
     ["Duration", escape(run.duration)],
     ...(parseScanMode(report.mode) ? [["Scan mode", say(depthLabel(parseScanMode(report.mode)!))]] : []) as Array<[Text, string]>,
-    ["Cost", `${escape(usd(report.cost.spentUsd))} / ${escape(usd(report.cost.limitUsd))}`],
+    ["Cost", report.cost.limitUsd !== null && Number.isFinite(report.cost.limitUsd) && report.cost.limitUsd > 0 ? `${escape(usd(report.cost.spentUsd))} / ${escape(usd(report.cost.limitUsd))}` : escape(usd(report.cost.spentUsd))],
     ...(verifications.length ? [["Later verification", escape(usd(run.laterUsd))]] : []) as Array<[Text, string]>,
     ["Model", line(run.models)],
     ["Run ID", `<code>${line(report.runId)}</code>`],

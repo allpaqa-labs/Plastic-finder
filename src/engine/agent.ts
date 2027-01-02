@@ -21,8 +21,10 @@ export interface IntensityContext {
 }
 
 export interface AgentSpec extends AgentInfo {
-  /** Cost allowance this agent may spend. */
+  /** Shared global budget limiter (unlimited by default when `budget.unlimited`). */
   budget: Budget;
+  /** Fraction of the global limit this agent may spend (e.g., 0.90 for subagents, 1 for chief). Defaults to 1. */
+  budgetReserve?: number;
   system: string;
   task: string;
   tools: readonly Tool[];
@@ -36,6 +38,8 @@ export interface AgentSpec extends AgentInfo {
   compactAtTokens?: number;
   /** Custom wrap-up instruction when approaching limits. Defaults to a generic prompt to summarize and finish. */
   wrapUp?: string;
+  /** Optional dynamic wrap-up hook checked each turn (e.g., to wrap up running hunters at 80% budget so verifiers finish). */
+  shouldWrapUp?: (() => string | undefined) | undefined;
   /** Called when budget is insufficient for the next call. Return a message to continue (may be empty), or undefined to stop. */
   refill?: ((signal: AbortSignal) => Promise<string | undefined>) | undefined;
 }
@@ -82,9 +86,12 @@ const MAX_BACKOFF_STEPS = 5; // 2s * 2^5 = ~1 min
 const MAX_RETRY_WAIT_MS = 5 * 60_000;
 const MAX_NUDGES = 3;
 const WRAP_UP_AT = 0.8;
-/** Expected remaining-call threshold for sending the initial wrap-up nudge. */
+/** Strix-style 3-stage warning bands (NOTICE / URGENT / CRITICAL) for turns and global budget. */
+const TURN_WARN_BANDS = [0.70, 0.85, 0.95] as const;
+const ROOT_BUDGET_BANDS = [0.70, 0.85, 0.95] as const;
+const SUBAGENT_BUDGET_BANDS = [0.75, 0.80, 0.85] as const;
+/** Expected remaining-call thresholds that also trigger URGENT / CRITICAL warnings on tight budgets. */
 const WRAP_UP_CALLS = 2.5;
-/** Expected remaining-call threshold for sending the final finish-only nudge. */
 const FINAL_WRAP_UP_CALLS = 1.2;
 /** Maximum number of tool calls executed per assistant turn. */
 export const MAX_CALLS_PER_TURN = 24;
@@ -102,9 +109,8 @@ const DEFAULT_MAX_TOKENS = 32_000;
 const DEFAULT_MIN_TOKENS = 4_096;
 /** Raised output token cap applied after a truncated response. */
 const RAISED_MAX_TOKENS = 64_000;
-/** Per-turn tool output cap and share of remaining budget allowed for reading tool output. */
+/** Per-turn tool output cap (independent of remaining dollar budget). */
 const MAX_OUTPUT_BYTES_PER_TURN = 400_000;
-const OUTPUT_SHARE = 0.6;
 
 export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortSignal): Promise<AgentOutcome> {
   const { onEvent } = deps;
@@ -129,11 +135,12 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
   let turns = 0;
   let lastTools: string[] = [];
   let nudges = 0;
-  let wrapUpSent = false;
-  let finalWrapUpSent = false;
-  let { totalUsd } = budget;
-  /** Total spent at the time the root budget limit was last increased. */
-  let spentBefore = 0;
+  /** Highest 3-stage warning level already sent (-1: none, 0: NOTICE, 1: URGENT, 2: CRITICAL). */
+  let budgetStage = -1;
+  let turnStage = -1;
+  let customWrapUpSent = false;
+  let seenLimitUsd = budget.limitUsd;
+  const capFraction = spec.budgetReserve ?? 1;
   /** Consecutive truncated responses; drives higher output caps and one step less reasoning effort. */
   let truncations = 0;
   const estimate = new Estimate(model, JSON.stringify(toolSpecs));
@@ -194,7 +201,7 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
       if (calls.length > 0) {
         // Do not execute tool calls from a truncated response since arguments may be corrupt; still return a tool result for every call ID.
         const excess = new Set(calls.slice(MAX_CALLS_PER_TURN));
-        const output = allowance(spec, effectiveDeps, estimate, messages);
+        const output = allowance(effectiveDeps, estimate, messages);
         const run = async (call: (typeof calls)[number]) => {
           const commits: Array<() => void> = [];
           const skipped = truncated
@@ -255,42 +262,56 @@ export async function runAgent(spec: AgentSpec, deps: EngineDeps, signal: AbortS
         nextCompactAt = Math.max(baseCompactAt, context + COMPACT_STEP_TOKENS);
       }
       if (context >= contextLimit(model)) return await giveUp("turn_limit", rt("Reached the conversation length limit."));
-      // Reset wrap-up nudges after the root budget is increased.
-      if (budget.totalUsd > totalUsd) {
-        ({ totalUsd } = budget);
-        spentBefore = budget.spentUsd;
-        wrapUpSent = false;
-        finalWrapUpSent = false;
+      // Reset budget warning stages after the global budget limit is increased.
+      if (budget.limitUsd > seenLimitUsd) {
+        seenLimitUsd = budget.limitUsd;
+        budgetStage = -1;
+        customWrapUpSent = false;
       }
       const minTokens = spec.minTokens ?? DEFAULT_MIN_TOKENS;
-      const remaining = budget.availableUsd;
-      if (!wrapUpSent) {
-        const near =
-          remaining <= (budget.limitUsd - spentBefore) * (1 - WRAP_UP_AT) ||
-          remaining < estimate.expectedUsd(messages, minTokens) * WRAP_UP_CALLS ||
-          budget.cashUsd < estimate.maxUsd(messages, minTokens) * 1.5
-            ? "費用の上限"
-            : turns >= maxTurns * WRAP_UP_AT || context >= contextLimit(model) * WRAP_UP_AT
-              ? "やり取りの上限"
-              : undefined;
-        if (near) {
-          wrapUpSent = true;
-          const todo = spec.wrapUp ?? `新しい調査は始めず、ここまでの結果をまとめて ${finishers.join(" / ")} を呼んでください。`;
-          messages.push({ role: "user", content: `${near}が近づいています。${todo}` });
+      const isRoot = spec.role === "chief";
+      const finishList = finishers.join(" / ");
+
+      // Custom dynamic wrap-up hook (e.g., 80% budget reached with pending verifications -> wrap up running hunters).
+      if (!customWrapUpSent && spec.shouldWrapUp) {
+        const reason = spec.shouldWrapUp();
+        if (reason) {
+          customWrapUpSent = true;
+          messages.push({ role: "user", content: reason });
         }
-      } else if (!finalWrapUpSent) {
-        const budgetLast =
-          remaining < estimate.expectedUsd(messages, minTokens) * FINAL_WRAP_UP_CALLS ||
-          budget.cashUsd < estimate.maxUsd(messages, minTokens) * 1.1;
-        const turnLast = (maxTurns > 2 && turns >= maxTurns - 2) || context >= contextLimit(model) * 0.95;
-        if (budgetLast || turnLast) {
-          finalWrapUpSent = true;
-          const lead = budgetLast ? "残り予算がわずかです。" : "やり取りの残りがわずかです。";
+      }
+
+      // Strix-style 3-stage budget warnings (0: NOTICE, 1: URGENT, 2: CRITICAL).
+      if (!budget.unlimited) {
+        const remaining = budget.remainingUsd(capFraction);
+        const spentRatio = budget.fraction(1);
+        const bands = capFraction < 1 ? SUBAGENT_BUDGET_BANDS : ROOT_BUDGET_BANDS;
+        let nextBudgetStage = crossedStage(spentRatio, bands);
+        if (remaining < estimate.expectedUsd(messages, minTokens) * FINAL_WRAP_UP_CALLS) {
+          nextBudgetStage = Math.max(nextBudgetStage, 2);
+        } else if (remaining < estimate.expectedUsd(messages, minTokens) * WRAP_UP_CALLS) {
+          nextBudgetStage = Math.max(nextBudgetStage, 1);
+        }
+        if (nextBudgetStage > budgetStage) {
+          budgetStage = nextBudgetStage;
           messages.push({
             role: "user",
-            content: `${lead}次の応答が最後になる見込みです。新しい read_file / search / runner_exec は呼ばず、未登録の候補の登録または ${finishers.join(" / ")} だけを呼んでください。`,
+            content: stageWarning("費用の上限", nextBudgetStage, isRoot, spec.wrapUp, finishList),
           });
         }
+      }
+
+      // Strix-style 3-stage turn / context warnings (0: NOTICE, 1: URGENT, 2: CRITICAL).
+      const turnRatio = maxTurns > 0 ? turns / maxTurns : 0;
+      const contextRatio = context / contextLimit(model);
+      let nextTurnStage = crossedStage(Math.max(turnRatio, contextRatio), TURN_WARN_BANDS);
+      if (maxTurns > 2 && turns >= maxTurns - 2) nextTurnStage = Math.max(nextTurnStage, 2);
+      if (nextTurnStage > turnStage) {
+        turnStage = nextTurnStage;
+        messages.push({
+          role: "user",
+          content: stageWarning("やり取りの上限", nextTurnStage, isRoot, spec.wrapUp, finishList),
+        });
       }
     }
     return await giveUp("turn_limit", rt("Reached the turn limit ({0}).", many(maxTurns, "turn")));
@@ -332,14 +353,16 @@ async function callModel(
   const maxWaitMs = deps.maxRetryWaitMs ?? MAX_RETRY_WAIT_MS;
   let waitedMs = 0;
   let billedAttempts = 0;
+  const capFraction = spec.budgetReserve ?? 1;
   for (let attempt = 1; ; attempt++) {
-    // Ensure a single output cap cannot consume more than half the allowance or exceed root cash.
+    // Shrink output token cap only when calibrated expected cost would exceed the remaining finite budget.
     let maxTokens = Math.max(wanted, minTokens);
-    const tooMuch = () =>
-      deps.model.maxCostUsd(0, maxTokens) > budget.availableUsd / 2 || estimate.maxUsd(messages, maxTokens) > budget.cashUsd;
+    const remaining = budget.remainingUsd(capFraction);
+    const tooMuch = () => !budget.unlimited && estimate.expectedUsd(messages, maxTokens) > remaining;
     while (maxTokens > minTokens && tooMuch()) maxTokens = Math.max(minTokens, Math.floor(maxTokens / 2));
     const maxUsd = estimate.maxUsd(messages, maxTokens);
-    const settle = await budget.reserve(maxUsd, signal, Math.min(maxUsd, estimate.expectedUsd(messages, maxTokens)));
+    const expectedUsd = Math.min(maxUsd, estimate.expectedUsd(messages, maxTokens));
+    const settle = await budget.reserve(maxUsd, signal, { capFraction, expectedUsd });
     let charged = 0;
     let waitMs: number;
     try {
@@ -368,20 +391,41 @@ async function callModel(
 
 const counted = <T>(gate: Gate | undefined, work: () => Promise<T>): Promise<T> => (gate ? gate.run(work) : work());
 
-/** Output byte allowance for tool calls this turn, keeping enough budget to pay for follow-up turns. */
-function allowance(spec: AgentSpec, deps: EngineDeps, estimate: Estimate, messages: readonly Message[]): OutputAllowance {
-  const { model } = deps;
-  const { budget } = spec;
-  const minTokens = spec.minTokens ?? DEFAULT_MIN_TOKENS;
-  const perToken = (model.maxCostUsd(1_000_000, 0) - model.maxCostUsd(0, 0)) / 1_000_000;
-  let bytes = Math.min(MAX_OUTPUT_BYTES_PER_TURN, (contextLimit(deps.model) * WRAP_UP_AT - estimate.contextTokens(messages)) / estimate.rate);
-  if (perToken > 0) {
-    const likely = budget.availableUsd - estimate.expectedUsd(messages, minTokens) * WRAP_UP_CALLS;
-    const worst = budget.cashUsd - estimate.maxUsd(messages, minTokens);
-    bytes = Math.min(bytes, (likely * OUTPUT_SHARE) / perToken / estimate.rate, (worst * OUTPUT_SHARE) / perToken);
-  }
+/** Output byte allowance for tool calls this turn, bounded solely by context headroom and the per-turn cap. */
+function allowance(deps: EngineDeps, estimate: Estimate, messages: readonly Message[]): OutputAllowance {
+  const bytes = Math.min(
+    MAX_OUTPUT_BYTES_PER_TURN,
+    (contextLimit(deps.model) * WRAP_UP_AT - estimate.contextTokens(messages)) / estimate.rate,
+  );
   const totalBytes = Math.max(0, Math.floor(bytes));
   return { totalBytes, leftBytes: totalBytes };
+}
+
+function crossedStage(fraction: number, bands: readonly [number, number, number]): number {
+  let stage = -1;
+  for (let i = 0; i < bands.length; i++) {
+    if (fraction >= bands[i]!) stage = i;
+  }
+  return stage;
+}
+
+function stageWarning(
+  kind: "費用の上限" | "やり取りの上限",
+  stage: number,
+  isRoot: boolean,
+  customWrapUp: string | undefined,
+  finishList: string,
+): string {
+  if (stage === 0) {
+    return isRoot
+      ? `[NOTICE] ${kind}の70%に近づいています。新しい大きな探索を広げすぎず、未検証候補の検証と全体の収束を意識してください。`
+      : `[NOTICE] ${kind}に近づいています。大きな新規探索は控え、見つけかけているバグの登録や再現の完了を優先してください。`;
+  }
+  if (stage === 1) {
+    const todo = customWrapUp ?? `新しい調査は始めず、ここまでの結果をまとめて ${finishList} を呼んでください。`;
+    return `[URGENT] ${kind}が近づいています。${todo}`;
+  }
+  return `[CRITICAL] ${kind}の残りがわずかです。次の応答が最後になる見込みです。新しい read_file / search / runner_exec は呼ばず、未登録の候補の登録または ${finishList} だけを今すぐ呼んでください。`;
 }
 
 function describe(error: unknown): string {

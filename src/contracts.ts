@@ -128,7 +128,7 @@ export interface WorkUnit {
   files: string[];
   /** Investigation focus lens. */
   lens: string;
-  /** Weight used for risk-proportional budget allocation. Even 0 still receives the equal base share. */
+  /** Priority weight (0-10); higher-weighted units are dispatched first. */
   riskWeight: number;
   reason: string;
 }
@@ -252,7 +252,7 @@ export interface Finding {
 export interface Verification {
   startedAt: string;
   finishedAt: string;
-  limitUsd: number;
+  limitUsd: number | null;
   spentUsd: number;
   models: string[];
   /** IDs of candidates that reached a conclusion. */
@@ -296,7 +296,7 @@ export interface ScanReport {
   coverage: FileCoverage[];
   excluded: readonly ExcludedPath[];
   setup: SetupStatus;
-  cost: { limitUsd: number; spentUsd: number };
+  cost: { limitUsd: number | null; spentUsd: number };
   /** Names of models that actually responded. */
   models: string[];
   /** Whether the chief finished normally. Absent in older records. */
@@ -400,7 +400,7 @@ export interface ScanJob {
 // ───── Persistence (src/store) ─────
 
 export interface RunStore {
-  createRun(run: { id: string; target: string; startedAt: string; limitUsd: number }): void;
+  createRun(run: { id: string; target: string; startedAt: string; limitUsd: number | null }): void;
   /** Append an engine event in sequence. */
   appendEvent(runId: string, event: object): void;
   /** Overwrite current state such as plan, work units, or candidates. */
@@ -418,7 +418,7 @@ export interface RunStore {
   /** Delete a run's records (runs / events / state). Returns false if not found. */
   deleteRun?(runId: string): boolean;
   /** Clear `finished_at` and optionally update `limit_usd` to resume a stopped run. */
-  reopenRun?(runId: string, limitUsd?: number): void;
+  reopenRun?(runId: string, limitUsd?: number | null): void;
   /** Return the next sequence number that will not collide with existing `agent-N` IDs on resume. */
   nextAgentSeq?(runId: string): number;
   close(): void;

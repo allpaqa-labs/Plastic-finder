@@ -18,6 +18,7 @@ export const message = (error: unknown): string => (error instanceof Error ? err
 export interface CliOptions {
   budget?: string | undefined;
   parallel?: string | undefined;
+  "max-turns"?: string | undefined;
   out?: string | undefined;
   yes?: boolean | undefined;
   provider?: string | undefined;
@@ -46,14 +47,20 @@ export interface CliContext {
   scanTarget?: string;
 }
 
-export function parseLimits(options: CliOptions): { budgetUsd: number; maxParallel: number } {
-  const budgetUsd = Number(options.budget ?? "1");
-  if (!(budgetUsd > 0) || !Number.isFinite(budgetUsd)) throw new UsageError(t("--budget must be a positive number."));
+export function parseLimits(options: CliOptions): { budgetUsd: number; maxParallel: number; maxTurns?: number | undefined } {
+  const budgetUsd = options.budget === undefined ? Infinity : Number(options.budget);
+  if (options.budget !== undefined && (!(budgetUsd > 0) || !Number.isFinite(budgetUsd))) {
+    throw new UsageError(t("--budget must be a positive number."));
+  }
   const maxParallel = Number(options.parallel ?? "6");
   if (!Number.isInteger(maxParallel) || maxParallel < 1 || maxParallel > 16) {
     throw new UsageError(t("--parallel must be an integer from 1 to 16."));
   }
-  return { budgetUsd, maxParallel };
+  const maxTurns = options["max-turns"] === undefined ? undefined : Number(options["max-turns"]);
+  if (maxTurns !== undefined && (!Number.isInteger(maxTurns) || maxTurns < 1)) {
+    throw new UsageError(t("--max-turns must be a positive integer."));
+  }
+  return { budgetUsd, maxParallel, ...(maxTurns !== undefined && { maxTurns }) };
 }
 
 export const isFolder = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;

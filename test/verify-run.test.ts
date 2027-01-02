@@ -132,19 +132,19 @@ test("予算は決して超えず、残りは次の検証で続けられる", as
   const model = (script: (r: ModelRequest) => ScriptedReply | Promise<ScriptedReply>) =>
     new ScriptedModel(async (r) => ({ outputTokens: 3_000, ...(await script(r)) }), { prices: deepseekPrices() });
   const ids = Array.from({ length: 12 }, (_, i) => `c${i + 1}`);
-  const first = await run(reportOf(ids.map((id) => waiting(id))), { store, model, budgetUsd: 0.1 });
+  const first = await run(reportOf(ids.map((id) => waiting(id))), { store, model, budgetUsd: 0.1, maxParallel: 1 });
   const done = first.report.findings.filter((f) => f.settled).length;
   assert.ok(first.report.verifications![0]!.spentUsd <= 0.1);
   assert.ok(done > 0 && done < 12, String(done));
   assert.equal(first.report.complete, false);
   assert.match(notes(first.events), /not enough budget/);
-  // Never start a candidate with less than the minimum needed and waste budget.
-  assert.equal(startedIds(first.events).length, done);
 
-  const second = await run(undefined, { store, model, budgetUsd: 2 });
+  // Unlimited budget finishes every remaining candidate with limitUsd = null.
+  const second = await run(undefined, { store, model, budgetUsd: Infinity });
   assert.deepEqual(startedIds(second.events), ids.slice(done));
   assert.equal(second.report.complete, true);
   assert.equal(second.report.verifications!.length, 2);
+  assert.equal(second.report.verifications![1]!.limitUsd, null);
   assert.throws(() => start(undefined, { store }), /no candidates left/);
 });
 
@@ -164,18 +164,13 @@ test("1件も終えられない予算では、対象を開く前に断る", () =
   assert.throws(() => start(undefined), /no report/);
 });
 
-test("費用が足りずに終わった候補は、全員を試した後に、より大きな額で1度だけやり直す", async () => {
-  const { report, events, model } = await run(reportOf([waiting("c1", "critical"), waiting("c2", "low")]), {
+test("共有予算で1件目が予算切れになっても、上限を超えずに終了する", async () => {
+  const { report } = await run(reportOf([waiting("c1", "critical"), waiting("c2", "low")]), {
     maxParallel: 1,
-    budgetUsd: 1,
+    budgetUsd: 0.03,
     script: (r, id) => (id === "c1" ? { ...use("list_files"), costUsd: 0.01 } : confirm(r, id)),
   });
-  assert.deepEqual(startedIds(events), ["c1", "c2", "c1"]);
-  // First attempt is capped at 4x 0.01; retry starts at 1.5x the previous spend.
-  const turns = model.requests.filter((r) => taskOf(r).includes("候補 c1")).filter((_, i, all) => i === all.length - 1 || turnOf(all[i + 1]!) === 0);
-  assert.equal(turns.length, 2);
-  assert.ok(turnOf(turns[1]!) > turnOf(turns[0]!));
-  assert.deepEqual(statuses(report), ["c1:-", "c2:confirmed"]);
+  assert.ok(report.verifications![0]!.spentUsd <= 0.03 + 1e-9);
   assert.match(report.findings[0]!.verdict.reason, /ended early \(budget\)/);
   assert.equal(report.findings[0]!.verdict.status, "open");
   assert.equal(report.complete, false);

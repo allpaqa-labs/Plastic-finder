@@ -116,18 +116,19 @@ function candidateUpdate(state: ScanState, reads: ReadLog, mine: ReadonlySet<str
   });
 }
 
-/** Defers budget allocation until the hunter actually leaves the queue so it receives up-to-date overview and candidate context. */
+/** Defers spec construction until the hunter leaves the queue so it receives up-to-date overview and candidate context. */
 export function dispatchHunter(state: ScanState, coordinator: Coordinator, unit: UnitState): string {
   const reads = new ReadLog();
-  let budget: Budget | undefined;
+  let started = false;
   state.queueUnit(unit);
   return coordinator.spawn(
     `hunter ${unit.unit.id}`,
     () => {
-      budget = state.startUnit(unit);
+      const budget = state.startUnit(unit);
+      started = true;
       return hunterSpec(state, unit, reads, budget);
     },
-    (outcome) => state.endUnit(unit, outcome, reads, budget),
+    (outcome) => state.endUnit(unit, outcome, reads, started),
   );
 }
 
@@ -157,8 +158,8 @@ function hunterSpec(state: ScanState, unit: UnitState, own: ReadLog, budget: Bud
     heedsFailures: true,
     execute: ({ report }) => {
       const { enough, ratio, missing } = state.checkUnit(unit, own);
-      // Do not refuse termination if remaining funds are too low to actually read more files.
-      const canRead = budget.availableUsd >= state.minAgentUsd / 2;
+      // Do not refuse termination if the global subagent reserve is exhausted.
+      const canRead = state.canDispatchSubagent();
       if (!enough && canRead && refusals < MAX_FINISH_REFUSALS) {
         refusals++;
         throw new ToolFailure(
@@ -228,10 +229,15 @@ function hunterSpec(state: ScanState, unit: UnitState, own: ReadLog, budget: Bud
       finish,
     ],
     budget,
+    budgetReserve: state.budgetReserve,
     intensity: unit.effort ?? resolveWorkerEffort(state.workerEffort),
     maxTokens: 16_000,
     minTokens: 8_192,
-    maxTurns: state.modeProfile.hunterMaxTurns(unit.files.length),
+    maxTurns: state.maxTurns ?? state.modeProfile.hunterMaxTurns(unit.files.length),
+    shouldWrapUp: () =>
+      state.shouldWrapUpHunter()
+        ? "全体予算の80%に達したため、未検証候補の検証を優先します。新しい調査は始めず、見つけた候補を candidate_add で登録してすぐに agent_finish を呼んでください。"
+        : undefined,
     wrapUp: "新しい調査は始めず、未読の担当ファイルがわずかならまとめて読み、まだ登録していない候補を candidate_add で登録してから agent_finish を呼んでください。",
   };
 }

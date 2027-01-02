@@ -37,9 +37,12 @@ export interface ScanDeps {
 export interface ScanOptions {
   runId: string;
   target: string;
-  budgetUsd: number;
+  /** Optional global cost limit in USD. Omit (or pass Infinity) for unlimited. */
+  budgetUsd?: number | undefined;
   /** Maximum concurrent hunters. Verifiers run in a separate lane with the same limit. */
   maxParallel: number;
+  /** Optional override for per-agent maximum turns (--max-turns). */
+  maxTurns?: number | undefined;
   signal: AbortSignal;
   /** When budget runs out with work remaining, pause for user decision instead of ending. */
   pausable?: boolean;
@@ -77,7 +80,7 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
   const mode: ScanMode = normalizeScanMode(options.mode ?? resumeFrom?.mode, DEFAULT_SCAN_MODE);
   const workerEffort: WorkerEffort = normalizeWorkerEffort(options.workerEffort ?? resumeFrom?.workerEffort, DEFAULT_WORKER_EFFORT);
   const language = reportLang();
-  const budget = new Budget(options.budgetUsd);
+  const budget = new Budget(options.budgetUsd ?? Infinity);
   const models = new Set<string>(resumeFrom?.models ?? []);
   // On resume, Budget tracks only the new allocation; report() adds priorSpent back to keep cumulative totals accurate.
   const priorSpent = resumeFrom?.cost.spentUsd ?? 0;
@@ -156,6 +159,7 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
     progress,
     mode,
     workerEffort,
+    ...(options.maxTurns !== undefined && { maxTurns: options.maxTurns }),
     changed,
   });
   if (resumeFrom) {
@@ -164,6 +168,11 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
   }
   /** Populated only while waiting for the user's budget decision; receives added USD or undefined to finish. */
   let decide: ((extraUsd: number | undefined) => void) | undefined;
+  let declinedBudget = false;
+  let activeBudgetAsk: Promise<string | undefined> | undefined;
+  if (options.pausable && !budget.unlimited) {
+    budget.setPauseHandler(async () => (await askForBudget(signal)) !== undefined);
+  }
   const runnable = !signal.aborted && project.files.length > 0;
   if (runnable) {
     options.onReady?.({
@@ -177,8 +186,6 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
   const hashes = project.files.flatMap((f) => (f.hash === undefined ? [] : [[f.path, f.hash] as const]));
   record(() => store.saveState(runId, "files", Object.fromEntries(hashes)));
   if (profileError !== undefined && !signal.aborted) problem(rt("Could not collect metrics. Planning from size only: {0}", profileError));
-  const { budgetWarning } = state;
-  if (budgetWarning) problem(budgetWarning);
   const chief = await runChief();
   await state.settled();
 
@@ -197,8 +204,7 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
     complete,
     summary: [
       finished ? chief.report : `${rt("The scan ended early.")} ${stopReason(chief)}`,
-      // Drop or replace the initial low-budget warning if the user added budget during the scan.
-      ...problems.flatMap((p) => (p === budgetWarning ? (state.budgetWarning ?? []) : p)).map((p) => rt("Note: {0}", p)),
+      ...problems.map((p) => rt("Note: {0}", p)),
     ].join("\n\n"),
     summarized: finished,
   });
@@ -220,7 +226,7 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
       coverage: state.coverage(),
       excluded: project.excluded,
       setup: project.setup,
-      cost: { limitUsd: priorSpent + budget.limitUsd, spentUsd: priorSpent + budget.spentUsd },
+      cost: { limitUsd: budget.unlimited ? null : priorSpent + budget.limitUsd, spentUsd: priorSpent + budget.spentUsd },
       models: [...models],
       language,
       mode,
@@ -249,17 +255,28 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
   }
 
   async function askForBudget(stop: AbortSignal): Promise<string | undefined> {
+    if (declinedBudget) return undefined;
+    if (activeBudgetAsk) return await activeBudgetAsk;
     const { waiting } = state;
     if (!waiting) return undefined;
-    await options.gate?.pass(stop); // Do not prompt for budget while paused by the user.
-    const answer = Promise.withResolvers<number | undefined>();
-    decide = answer.resolve;
-    emit({ type: "paused", ...waiting });
-    const extraUsd = await abortable(answer.promise, stop).finally(() => (decide = undefined));
-    if (extraUsd === undefined) return undefined;
-    const message = state.addBudget(extraUsd);
-    emit({ type: "resumed", limitUsd: budget.limitUsd });
-    return message;
+    const work = (async () => {
+      await options.gate?.pass(stop); // Do not prompt for budget while paused by the user.
+      const answer = Promise.withResolvers<number | undefined>();
+      decide = answer.resolve;
+      emit({ type: "paused", ...waiting });
+      const extraUsd = await abortable(answer.promise, stop).finally(() => (decide = undefined));
+      if (extraUsd === undefined) {
+        declinedBudget = true;
+        return undefined;
+      }
+      const message = state.addBudget(extraUsd);
+      emit({ type: "resumed", limitUsd: budget.limitUsd });
+      return message;
+    })().finally(() => {
+      activeBudgetAsk = undefined;
+    });
+    activeBudgetAsk = work;
+    return await work;
   }
 
   function stopReason(outcome: AgentOutcome | undefined): string {

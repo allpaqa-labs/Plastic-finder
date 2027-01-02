@@ -63,7 +63,7 @@ function send(state: State, ...keys: string[]): State {
 }
 const type = (state: State, line: string) => send(state, ...line);
 /** State immediately after starting verification. */
-const running = (r = report(), w = 140, h = 40) => type(start(r, w, h), "/verify\r1");
+const running = (r = report(), w = 140, h = 40) => type(start(r, w, h), "/verify\r");
 const ended = (f: Finding): VerifyEvent => ({ type: "ended", id: f.candidate.id, finding: f });
 /** Candidate closed as undecided after investigation. */
 const undecided = (id: string, severity: Candidate["severity"] = "low"): Finding => ({ ...finding(id, "open", severity), settled: true });
@@ -489,7 +489,8 @@ test("ほかで動いている調査は途中の結果として開き、終わ�
   assert.equal(refused.choosing, undefined);
   state = undefined;
   const ready = type(s, "/verify\r");
-  assert.ok(ready.choosing);
+  assert.equal(ready.live?.kind, "verify");
+  assert.equal(ready.live?.limitUsd, Infinity);
   assert.deepEqual(ready.run!.findings.map((f) => f.id), ["c9"]);
 });
 
@@ -664,66 +665,60 @@ test("打っても貼り付けても、コマンドでなければフォルダ�
   assert.equal(send(failed, KEY.esc).input, "");
 });
 
-test("フォルダを決めると深度・上限を尋ね、同意がまだなら続けて尋ねる", () => {
-  let savedSettings: UserSettings = { allowInternet: false, animations: true, mouse: true, scrollSpeed: 3, shortcutHints: true, scanMode: "standard", workerEffort: "auto" };
+test("フォルダを決めると深度・推論を尋ね、既定予算で開始し、同意がまだなら続けて尋ねる", () => {
+  let savedSettings: UserSettings = { allowInternet: false, animations: true, mouse: true, scrollSpeed: 3, shortcutHints: true, scanMode: "standard", workerEffort: "auto", defaultBudgetUsd: null };
   const s = send(
     starting({}, { settings: () => savedSettings, setSettings: (next) => (savedSettings = next) }),
     "/home/me/x",
     "\r",
   );
   const depthView = show(s);
-  assert.match(depthView, /\[1 Depth\]\s+2 Effort\s+3 Budget\s+\[1\/3\][^]*How deeply should plastic scan\?[^]*~\/x[^]*1  Quick[^]*▌ 2  Standard[^]*3  Deep[^]*4  Cancel/);
+  assert.match(depthView, /\[1 Depth\]\s+2 Effort\s+\[1\/2\][^]*How deeply should plastic scan\?[^]*~\/x[^]*1  Quick[^]*▌ 2  Standard[^]*3  Deep[^]*4  Cancel/);
   assert.doesNotMatch(depthView, /Past runs|Scan this folder/);
   // Canceling keeps the typed text
   for (const keys of [["4"], [KEY.esc], [KEY.cancel]]) assert.deepEqual([send(s, ...keys).choosing, send(s, ...keys).input], [undefined, "/home/me/x"]);
   // Choosing Quick(1) persists the setting and advances to worker effort
   const atEffortQuick = send(s, "1");
   assert.equal(savedSettings.scanMode, "quick");
-  assert.match(show(atEffortQuick), /✓ Depth\s+\[2 Effort\]\s+3 Budget\s+\[2\/3\][^]*How hard should workers think\?[^]*~\/x · Quick[^]*▌ 1  Auto[^]*2  Medium[^]*3  High[^]*4  Max[^]*5  Cancel/);
-  // Auto keeps the default and advances to budget, pre-selecting $1.00
-  const atBudgetQuick = send(atEffortQuick, "\r");
-  assert.equal(savedSettings.workerEffort, "auto");
-  const choosingView = show(atBudgetQuick);
-  assert.match(choosingView, /✓ Depth\s+✓ Effort\s+\[3 Budget\]\s+\[3\/3\][^]*How much may this scan cost\?[^]*~\/x · Quick · Auto[^]*▌ 1  \$1\.00[^]*2  \$5\.00[^]*3  \$10\.00[^]*4  \$50\.00[^]*5  Custom amount[^]*6  Cancel[^]*pauses when it is used up/);
-  assert.doesNotMatch(choosingView, /Past runs|Scan this folder/);
-  assert.doesNotMatch(choosingView, /about|probably|candidate/);
-  // Shift+Tab returns to effort, then to depth
-  assert.match(show(send(atBudgetQuick, KEY.back)), /How hard should workers think\?[^]*▌ 1  Auto/);
-  assert.match(show(send(atBudgetQuick, KEY.back, KEY.back)), /How deeply should plastic scan\?[^]*▌ 1  Quick/);
+  assert.match(show(atEffortQuick), /✓ Depth\s+\[2 Effort\]\s+\[2\/2\][^]*How hard should workers think\?[^]*~\/x · Quick[^]*▌ 1  Auto[^]*2  Medium[^]*3  High[^]*4  Max[^]*5  Cancel/);
+  // Shift+Tab returns to depth
+  assert.match(show(send(atEffortQuick, KEY.back)), /How deeply should plastic scan\?[^]*▌ 1  Quick/);
   // Canceling keeps the typed text
-  for (const keys of [["6"], [KEY.esc], [KEY.cancel]]) assert.deepEqual([send(atBudgetQuick, ...keys).choosing, send(atBudgetQuick, ...keys).input], [undefined, "/home/me/x"]);
-  const live = send(atBudgetQuick, "\r").live!;
+  for (const keys of [["5"], [KEY.esc], [KEY.cancel]]) assert.deepEqual([send(atEffortQuick, ...keys).choosing, send(atEffortQuick, ...keys).input], [undefined, "/home/me/x"]);
+  // Auto starts immediately using the default budget (Infinity = No limit)
+  const live = send(atEffortQuick, "\r").live!;
+  assert.equal(savedSettings.workerEffort, "auto");
   assert.ok(live.kind === "scan");
-  assert.deepEqual([live.target, live.limitUsd, live.mode], ["/home/me/x", 1, "quick"]);
-  // Standard(2) pre-selects $5.00; Deep(3) pre-selects $10.00
-  assert.deepEqual([send(s, "2", "\r", "\r").live?.limitUsd, (send(s, "2", "\r", "\r").live as { mode?: string })?.mode], [5, "standard"]);
-  assert.deepEqual([send(s, "3", "\r", "\r").live?.limitUsd, (send(s, "3", "\r", "\r").live as { mode?: string })?.mode], [10, "deep"]);
-  assert.equal(send(atBudgetQuick, "4").live?.limitUsd, 50);
-  assert.equal(send(atBudgetQuick, "5", ..."25", "\r").live?.limitUsd, 25);
-  const asked = send(starting({}, { consent: () => CONSENT }), "\r", "1", "\r", "1");
+  assert.deepEqual([live.target, live.limitUsd, live.mode], ["/home/me/x", Infinity, "quick"]);
+  // Default budget configured in /setting is applied automatically
+  savedSettings = { ...savedSettings, defaultBudgetUsd: 5 };
+  assert.deepEqual([send(s, "2", "\r").live?.limitUsd, (send(s, "2", "\r").live as { mode?: string })?.mode], [5, "standard"]);
+  assert.deepEqual([send(s, "3", "\r").live?.limitUsd, (send(s, "3", "\r").live as { mode?: string })?.mode], [5, "deep"]);
+  savedSettings = { ...savedSettings, defaultBudgetUsd: null };
+  const asked = send(starting({}, { consent: () => CONSENT }), "\r", "1", "\r");
   assert.match(show(asked), /Send the code to api\.example\.com\?[^]*will be sent to[^]*Nothing is known[^]*Check the terms[^]*  Agree and start[^]*▌ Cancel/);
   // Rapid Enter or digit presses do not accidentally grant consent
   for (const key of ["\r", KEY.esc, KEY.cancel]) assert.deepEqual([send(asked, key).choosing, send(asked, key).live, send(asked, key).starting], [undefined, undefined, true]);
   assert.deepEqual(send(asked, "1", "2", "y"), asked);
   const agreed = send(asked, KEY.up, "\r");
-  assert.deepEqual([agreed.live?.limitUsd, agreed.agreed], [1, "api.example.com"]);
+  assert.deepEqual([agreed.live?.limitUsd, agreed.agreed], [Infinity, "api.example.com"]);
   // If consent details overflow, they can be paged through to the end
-  const long = send(starting({}, { consent: () => ({ host: "h", details: Array.from({ length: 30 }, (_, i) => `detail-${i}.`) }) }, 60, 20), "\r", "1", "\r", "1");
+  const long = send(starting({}, { consent: () => ({ host: "h", details: Array.from({ length: 30 }, (_, i) => `detail-${i}.`) }) }, 60, 20), "\r", "1", "\r");
   assert.match(show(long), /detail-0\.[^]*more lines \(pgdn\)[^]*Agree and start[^]*▌ Cancel/);
   assert.match(show(send(long, ...Array<string>(12).fill(KEY.pageDown))), /detail-29\.[^]*pgup[^]*▌ Cancel/);
-  const wrong = send(starting({}, { consent: () => { throw new Error("bad --base-url"); } }), "\r", "\r", "\r", "\r");
+  const wrong = send(starting({}, { consent: () => { throw new Error("bad --base-url"); } }), "\r", "\r", "\r");
   assert.match(show(wrong), /The scan could not start[^]*bad --base-url/);
   assert.equal(send(resize(s, 50, 10), "\r", "2").live, undefined);
 });
 
 test("/verify と、予算切れの後の検証も、同意がまだなら尋ねる", () => {
   const consent = () => CONSENT;
-  const s = send({ ...start(), source: { ...source({ r1: report() }), consent } }, ..."/verify\r1");
+  const s = send({ ...start(), source: { ...source({ r1: report() }), consent } }, ..."/verify\r");
   assert.match(show(s), /Send the code to api\.example\.com/);
   assert.equal(s.live, undefined);
   assert.equal(send(s, "\r").choosing, undefined);
   const live = send(s, KEY.up, "\r");
-  assert.deepEqual([live.live?.kind, live.live?.limitUsd, live.agreed], ["verify", 0.25, "api.example.com"]);
+  assert.deepEqual([live.live?.kind, live.live?.limitUsd, live.agreed], ["verify", Infinity, "api.example.com"]);
   const after = finish({ ...send(pausing(), KEY.down, KEY.enter), source: { ...source({ r1: report() }), consent } }, report());
   assert.match(show(after), /Scan finished[^]*Send the code to/);
   assert.equal(send(after, KEY.up, "\r").live?.limitUsd, 0.5);
@@ -736,7 +731,7 @@ test("/new は、動いているものがなければ、どこからでも開始
   assert.match(show(s), /esc back[^]*Scan this folder/);
   const back = send(s, KEY.esc);
   assert.deepEqual([back.selected, back.starting], [{ kind: "finding", index: 1 }, false]);
-  assert.equal(send(s, ..."/verify\r").choosing?.plan.kind, "verify");
+  assert.equal(send(s, ..."/verify\r").live?.kind, "verify");
   const list = createState(source({ r1: report() }), PLAIN);
   assert.equal(send(list, ..."/new\r").starting, true);
   assert.equal(send(list, KEY.esc).starting, true);
@@ -1204,24 +1199,16 @@ test("選ぶ欄は、狭くても金額が切れない", () => {
 
 // ───── Verification ─────
 
-test("/verify で上限を選んでから始め、選ばなければ始めない", () => {
+test("/verify は既定予算で開始し、未検証候補がないときは始めない", () => {
   const ids = Array.from({ length: 58 }, (_, i) => finding(`c${i}`, "open", "low"));
   const s = type(start(report({ findings: ids }), 80, 30), "/verify\r");
-  const text = show(s);
-  for (const want of ["Verify 58 candidates. How much may it cost?", "▌ 1  $0.25   about 14 candidates", "  2  $0.50   about 28 candidates", "$1.00   about 56", "$2.00   probably all 58", "5  Custom amount", "6  Cancel", "estimates", "enter start"]) assert.ok(text.includes(want), want);
-  assert.doesNotMatch(text, /Type \/ for commands/);
-  assert.equal(render(s).cursor, undefined);
-  assert.equal(send(s, KEY.down, KEY.down, "\r").live?.limitUsd, 1);
-  assert.equal(send(s, "4").live?.limitUsd, 2);
-  for (const keys of [[KEY.esc], ["6"], [KEY.cancel], Array<string>(9).fill(KEY.down).concat("\r")]) {
-    const back = send(s, ...keys);
-    assert.deepEqual([back.live, back.choosing], [undefined, undefined]);
-    assert.match(show(back), /Type \/ for commands/);
-  }
-  assert.ok(send(s, "9", "x", "\t", "12").choosing);
-  assert.match(show(type(start(report({ findings: [finding("c1", "open", "low")] })), "/verify\r")), /Verify 1 candidate\. [^]*probably enough/);
+  assert.equal(s.live?.kind, "verify");
+  assert.equal(s.live?.limitUsd, Infinity);
+  const capped = type(start(report({ findings: ids }), 80, 30), "/verify 1.5\r");
+  assert.equal(capped.live?.kind, "verify");
+  assert.equal(capped.live?.limitUsd, 1.5);
   const none = type(start(report({ findings: [undecided("c1")] })), "/verify\r");
-  assert.equal(none.choosing, undefined);
+  assert.equal(none.live, undefined);
   assert.match(show(none), /No unverified candidates are left/);
 });
 
@@ -1230,13 +1217,13 @@ test("検証が進むと、候補が組を移り、要約に経過が出る", ()
   assert.equal(s.selected, undefined);
   s = elapse(apply(s, { type: "note", message: "Opening the target" }), 5);
   assert.match(show(s), /\[Preparing\]/);
-  assert.match(show(s), /\$0\.00 \/ \$0\.25 · 40% read · 5s/);
+  assert.match(show(s), /\$0\.00 · 40% read · 5s/);
   assert.match(show(s), /Preparing to verify 2 candidates/);
   assert.match(show(s), /Opening the target/);
   assert.doesNotMatch(show(s), /╭─ Log|╰─|● 0s/);
   s = elapse(apply(s, { type: "ready", ids: ["c3", "c2"] }, { type: "started", id: "c3" }, { type: "activity", id: "c3", text: "Reading a.ts" }, { type: "cost", spentUsd: 0.05 }, { type: "note", message: "ignored-in-tui" }), 65);
   const text = show(resize(s, 140, 60));
-  for (const want of ["[Verifying 0/2]", "$0.05 / $0.25 · 40% read · 1m 05s", "So far: 0 confirmed, 0 ruled out, 0 undecided"]) assert.ok(text.includes(want), want);
+  for (const want of ["[Verifying 0/2]", "$0.05 · 40% read · 1m 05s", "So far: 0 confirmed, 0 ruled out, 0 undecided"]) assert.ok(text.includes(want), want);
   assert.ok(!text.includes("Opening the target"), "準備中の知らせは、始まったら消す");
   assert.ok(!text.includes("ignored-in-tui"), "開始後の経過ログはTUIに出さない");
   assert.match(text, /◐ High +title-c3 +Reading +a\.ts/);
@@ -1476,7 +1463,7 @@ test("検証が失敗すると、理由を出して元に戻り、保存され�
   assert.match(show(late), /The verification failed[^]*gone/);
   assert.deepEqual(groups(show(send(late, KEY.esc))), ["Confirmed 2", "Unverified 2"]);
   assert.match(summary(late).join("\n"), /The last verification failed: gone/);
-  assert.ok(type(late, "/verify\r").choosing);
+  assert.equal(type(late, "/verify\r").live?.kind, "verify");
 });
 
 test("単位がすべて済んだ未完了の調査では、分かっている理由だけを書く", () => {
@@ -1544,25 +1531,31 @@ test("入力欄のカーソル編集、フォルダ補完、フィルタ、コ�
   assert.deepEqual(send(start(report(), 80, 20), KEY.down, "\x1b[<65;50;10M").selected, { kind: "finding", index: 1 });
   assert.ok(send(start(report({ findings: Array.from({ length: 20 }, (_, i) => finding(`c${i}`, "confirmed", "high")) }), 80, 20), "\x1b[<65;50;10M").scroll > 0);
 
-  // Custom budget entry with "$"
-  const custom = type(start(), "/verify\r$0.35");
-  assert.match(show(custom), /Custom budget to verify[^]*\$0\.35/);
-  const started = send(custom, "\r");
+  // /verify accepts an explicit dollar cap directly as an argument
+  const started = type(start(), "/verify 0.35\r");
   assert.equal(started.live?.kind, "verify");
   assert.equal(started.live?.limitUsd, 0.35);
 
-  // /setting opens an OpenCode-style modal settings dialog; toggles reflect on the start screen
+  // /setting includes Default budget and toggles reflect on the start screen
   let allowInternet = false;
+  let defaultBudgetUsd: number | null = null;
   const withSettings = starting(
     { r1: report() },
     {
-      settings: () => ({ ...DEFAULT_SETTINGS, allowInternet }),
-      setSettings: (next) => ({ ...next, allowInternet: (allowInternet = next.allowInternet) }),
+      settings: () => ({ ...DEFAULT_SETTINGS, allowInternet, defaultBudgetUsd }),
+      setSettings: (next) => ({
+        ...next,
+        allowInternet: (allowInternet = next.allowInternet),
+        defaultBudgetUsd: (defaultBudgetUsd = next.defaultBudgetUsd ?? null),
+      }),
     },
   );
   const opened = type(withSettings, "/setting\r");
   const openedText = show(opened);
-  assert.match(openedText, /Settings\s+esc[^]*\[Sandbox\][^]*▌ Allow internet access in sandbox VMs\s+‹ Disabled ›/);
+  assert.match(openedText, /Settings\s+esc[^]*\[Sandbox\][^]*▌ Allow internet access in sandbox VMs\s+‹ Disabled ›[^]*Default budget\s+No limit/);
+  const budgetChanged = send(opened, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.down, KEY.right);
+  assert.equal(defaultBudgetUsd, 1);
+  assert.match(show(budgetChanged), /Default budget\s+‹ \$1\.00 ›/);
   const toggled = send(opened, " ");
   assert.equal(allowInternet, true);
   assert.match(show(toggled), /▌ Allow internet access in sandbox VMs\s+‹ Enabled ›/);
@@ -2005,7 +1998,7 @@ test("1秒ごとの描き直しは検証中だけ動き、どの終わり方で�
   c.mock.timers.tick(5000);
   await settled();
   assert.equal(t.stdout.writes, idle);
-  t.keys("/verify", "\r", "1");
+  t.keys("/verify", "\r");
   c.mock.timers.tick(3000);
   await settled();
   assert.match(lastFrame(t), /\[Preparing\]/);
@@ -2095,7 +2088,7 @@ test("調査を始め、途中経過を見せ、終わった後に同じ画面�
   await settled();
   await settled();
   assert.match(lastFrame(t), /Scan finished: 2 confirmed, 2 unverified/);
-  t.keys("/verify", "\r", "2");
+  t.keys("/verify 0.5", "\r");
   assert.deepEqual(verify.started, [["r1", 0.5]]);
   verify.emit(READY);
   verify.emit({ type: "started", id: "c3" });
@@ -2275,16 +2268,16 @@ test("開始画面から続けて2回調べられ、始められなければ理�
   };
   const done = showResults(t.streams, src, { start: true });
   assert.match(lastFrame(t), /Scan this folder/);
-  t.keys("\r", "\r", "\r", "\r", "\r");
+  t.keys("\r", "\r", "\r", "\r");
   assert.deepEqual(agreed, []);
-  t.keys("\r", "\r", "\r", "\r", KEY.up, "\r");
+  t.keys("\r", "\r", "\r", KEY.up, "\r");
   await settled();
   assert.deepEqual(agreed, ["api.example.com"]);
   assert.match(lastFrame(t), /The scan could not start[^]*no API key/);
   refuse = false;
   for (const [i, [path, depthKey, depthName]] of ([["/t/one", "1", "quick"], ["/t/two", "3", "deep"]] as const).entries()) {
-    t.keys(`\x1b[200~${path}\x1b[201~`, "\r", depthKey, "\r", "1");
-    assert.equal(started[i], `${path} 1 ${depthName}`);
+    t.keys(`\x1b[200~${path}\x1b[201~`, "\r", depthKey, "\r");
+    assert.equal(started[i], `${path} Infinity ${depthName}`);
     jobs[i]!.emit({ type: "ready" });
     await settled();
     jobs[i]!.resolve();
@@ -2309,7 +2302,7 @@ test("/setting で説明行を押しても項目は切り替わらず、モー�
   const rows = show(at).split("\n");
   const centerCol = Math.floor(at.w / 2);
   for (const [y, line] of rows.entries()) {
-      if (line.includes("│") && !/Allow internet|Animations|Mouse|Scroll speed|Shortcut hints|Scan mode|Worker effort|esc/.test(line)) {
+      if (line.includes("│") && !/Allow internet|Animations|Mouse|Scroll speed|Shortcut hints|Scan mode|Worker effort|Default budget|esc/.test(line)) {
       at = send(at, `\x1b[<0;${centerCol};${y + 1}M`);
       assert.ok(at.configuring, `row ${y} should not close modal`);
     }
@@ -2421,7 +2414,8 @@ test("グループ切替、トリアージ、コピー形式、マウス切替�
 
   // 6) Single-candidate verification (/verify this)
   const single = type(send(filt, KEY.esc, KEY.esc, KEY.down, KEY.down, KEY.down), "/verify this\r");
-  assert.deepEqual(single.choosing?.plan, { kind: "verify", ids: ["c3"], targeted: true });
+  assert.equal(single.live?.kind, "verify");
+  assert.deepEqual([[...single.live.ids], single.live.targeted], [["c3"], true]);
 
   // 7) /mouse toggles mouse capture
   const mouseOff = type(s0, "/mouse\r");
@@ -2434,14 +2428,12 @@ test("操作性改善: 予算自由入力のカーソルと貼付、ページ送
   // 1) Help key column keeps spacing (pgup / pgdn does not collide with description)
   assert.match(show(send(start(), "?")), /pgup \/ pgdn  Move by a page/);
 
-  // 2) Custom budget input positions the hardware cursor, supports paste and Ctrl+U
-  const askCustom = send(type(start(), "/verify\r$"), "$2.50");
-  assert.equal(askCustom.choosing?.custom, "2.50");
-  assert.ok(render(askCustom).cursor, "ask custom budget should show cursor");
-  assert.equal(send(askCustom, KEY.ctrlU).choosing?.custom, "");
+  // 2) Pause custom budget input positions the hardware cursor, supports paste and Ctrl+U
   const pauseCustom = send(pausing(), "$", "1.75");
   assert.equal(pauseCustom.live?.kind === "scan" && pauseCustom.live.paused?.custom, "1.75");
   assert.ok(render(pauseCustom).cursor, "pause custom budget should show cursor");
+  const cleared = send(pauseCustom, KEY.ctrlU);
+  assert.equal(cleared.live?.kind === "scan" && cleared.live.paused?.custom, "");
 
   // 3) Long details scroll via Ctrl+D and wheel over the right panel, resetting when switching findings; list uses PageDown / Home
   const longFindings = Array.from({ length: 40 }, (_, i) => finding(`c${i}`, "confirmed", "high", { code: Array.from({ length: 30 }, (_, k) => `line-${k}`).join("\n") }));

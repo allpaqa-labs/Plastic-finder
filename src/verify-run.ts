@@ -6,12 +6,10 @@ import {
   conclude,
   endAttempt,
   MAX_ATTEMPTS,
-  MAX_VERIFY_GROWTH,
-  minAgentUsd,
+  minCallUsd,
   newCandidate,
   unsettled,
   type VerifierHost,
-  verifyUsd,
 } from "./agents/state.ts";
 import { normalizeScanMode } from "./agents/mode.ts";
 import { DEFAULT_WORKER_EFFORT, normalizeWorkerEffort, resolveWorkerEffort, type WorkerEffort } from "./model/intensity.ts";
@@ -51,9 +49,12 @@ export interface VerifyDeps {
 
 export interface VerifyOptions {
   runId: string;
-  budgetUsd: number;
+  /** Optional cost limit in USD for this verification pass. Omit (or pass Infinity) for unlimited. */
+  budgetUsd?: number | undefined;
   /** Maximum concurrent verifiers. */
   maxParallel: number;
+  /** Optional override for per-agent maximum turns (--max-turns). */
+  maxTurns?: number | undefined;
   /** Optional subset of candidate IDs to verify. */
   ids?: readonly string[] | undefined;
   /** Overrides the scan's worker effort for this pass. */
@@ -105,6 +106,9 @@ function savedAttempt({ attempt }: Finding): VerifyAttempt | undefined {
 export function startVerify(deps: VerifyDeps, options: VerifyOptions): VerifyJob {
   const { store, model } = deps;
   const { runId, budgetUsd } = options;
+  if (budgetUsd !== undefined && budgetUsd !== Infinity && (!(budgetUsd > 0) || !Number.isFinite(budgetUsd))) {
+    throw new Error(t("--budget must be a positive number."));
+  }
   const report = store.loadReport(runId);
   if (!report) throw new Error(t("There is no report for run {0}.", runId));
   const saved = store.loadState<Finding[]>(runId, "findings");
@@ -112,8 +116,8 @@ export function startVerify(deps: VerifyDeps, options: VerifyOptions): VerifyJob
   const only = options.ids?.length ? new Set(options.ids) : undefined;
   const candidates = only ? allCandidates.filter((f) => only.has(f.candidate.id)) : allCandidates;
   if (candidates.length === 0) throw new Error(t(only ? "None of the selected candidates are unverified." : "There are no candidates left to verify."));
-  if (budgetUsd < minAgentUsd(model)) {
-    throw new Error(t("A budget of {0} is too small to verify a candidate. At least {1} is needed.", `$${budgetUsd}`, `$${minAgentUsd(model).toFixed(3)}`));
+  if (budgetUsd !== undefined && Number.isFinite(budgetUsd) && budgetUsd < minCallUsd(model)) {
+    throw new Error(t("A budget of {0} is too small to verify a candidate. At least {1} is needed.", `$${budgetUsd}`, `$${minCallUsd(model).toFixed(3)}`));
   }
   const controller = new AbortController();
   const language = reportLang();
@@ -125,7 +129,7 @@ export function startVerify(deps: VerifyDeps, options: VerifyOptions): VerifyJob
 
 async function verify(
   { openProject, judge, model, store }: VerifyDeps,
-  { runId, budgetUsd, maxParallel, onEvent, workerEffort: effortOverride }: VerifyOptions,
+  { runId, budgetUsd, maxParallel, maxTurns, onEvent, workerEffort: effortOverride }: VerifyOptions,
   original: ScanReport,
   findings: readonly Finding[],
   signal: AbortSignal,
@@ -138,7 +142,7 @@ async function verify(
   const results = new Map<string, Finding>();
   const models = new Set<string>();
   const effort: NonNullable<ScanReport["effort"]> = {};
-  const budget = new Budget(budgetUsd);
+  const budget = new Budget(budgetUsd ?? Infinity);
   let storeFailed = false;
   const watch = watchAgents(budget, {
     activity: (agentId, text) => onEvent({ type: "activity", id: agentId.slice(AGENT.length), text }),
@@ -178,7 +182,7 @@ async function verify(
       );
     }
     const workerEffort = normalizeWorkerEffort(effortOverride ?? original.workerEffort, DEFAULT_WORKER_EFFORT);
-    const state = new VerifyState({ project, judge }, original.overview, model, budget, normalizeScanMode(original.mode), workerEffort);
+    const state = new VerifyState({ project, judge }, original.overview, model, budget, normalizeScanMode(original.mode), workerEffort, maxTurns);
     for (const finding of findings) {
       const { file } = finding.candidate;
       const current = project.files.find((f) => f.path === file);
@@ -199,7 +203,7 @@ async function verify(
       const verification = {
         startedAt,
         finishedAt: new Date().toISOString(),
-        limitUsd: budgetUsd,
+        limitUsd: budget.unlimited ? null : budget.limitUsd,
         spentUsd: budget.spentUsd,
         models: [...models],
         settled: state.candidates.filter((c) => c.finding?.settled).map((c) => c.candidate.id),
@@ -252,7 +256,7 @@ async function verify(
     const spec = verifierSpec(state, c, budget);
     onEvent({ type: "started", id });
     const outcome = await runAgent({ ...spec, id: `${AGENT}${id}` }, { model, onEvent: onEngineEvent }, signal);
-    state.endVerify(c, outcome, budget);
+    state.endVerify(c, outcome);
     const before = findings.find((f) => f.candidate.id === id)!;
     if (c.finding || c.last || c.earlier) results.set(id, c.finding ?? unsettled(c));
     else if (!before.evidence) {
@@ -302,7 +306,7 @@ async function verify(
   }
 }
 
-/** Candidate scheduling and budget allowances, mirroring in-scan verification (`ScanState`). */
+/** Candidate scheduling backed by a single shared global budget (Strix-style). */
 class VerifyState implements VerifierHost {
   readonly deps: VerifierHost["deps"];
   readonly files: ProjectFiles;
@@ -310,26 +314,35 @@ class VerifyState implements VerifierHost {
   readonly overview: string;
   readonly mode: ScanMode;
   readonly workerEffort: WorkerEffort;
+  readonly budgetReserve = 1;
+  readonly maxTurns: number | undefined;
   readonly #vmWork = new VmWork();
   readonly #budget: Budget;
-  readonly #leastUsd: number;
-  readonly #fullUsd: number;
+  readonly #minCallUsd: number;
 
-  constructor(deps: VerifierHost["deps"], overview: string, model: ModelClient, budget: Budget, mode: ScanMode, workerEffort: WorkerEffort) {
+  constructor(
+    deps: VerifierHost["deps"],
+    overview: string,
+    model: ModelClient,
+    budget: Budget,
+    mode: ScanMode,
+    workerEffort: WorkerEffort,
+    maxTurns?: number | undefined,
+  ) {
     this.deps = deps;
     this.files = new ProjectFiles(deps.project.files);
     this.overview = overview;
     this.mode = mode;
     this.workerEffort = workerEffort;
+    this.maxTurns = maxTurns;
     this.#budget = budget;
-    this.#leastUsd = minAgentUsd(model);
-    this.#fullUsd = verifyUsd(model);
+    this.#minCallUsd = minCallUsd(model);
   }
 
   add(finding: Finding, fileChanged: boolean) {
     const previous = savedAttempt(finding);
     this.candidates.push({
-      ...newCandidate(finding.candidate, this.#leastUsd),
+      ...newCandidate(finding.candidate),
       fileChanged,
       submissions: previous?.submissions ?? 0,
       previous,
@@ -338,42 +351,28 @@ class VerifyState implements VerifierHost {
     });
   }
 
-  /** Next candidate to start. Try every candidate once before retrying inconclusive ones. */
+  /** Next candidate to start. Try every candidate once before retrying inconclusive ones (skip out-of-budget repeats). */
   next(done: ReadonlySet<string>): CandidateState | undefined {
-    const othersRunning = this.candidates.some((c) => c.running);
-    const ready = this.candidates.filter((c) => {
-      if (c.finding || c.running || c.attempts >= MAX_ATTEMPTS || done.has(c.candidate.id)) return false;
-      // Only run multiple verifiers concurrently when a full verification allowance is free, preventing fragmentation.
-      const least = othersRunning ? Math.max(c.needUsd, this.#fullUsd) : c.needUsd;
-      return this.#budget.freeUsd >= least - 1e-9;
-    });
+    if (!this.#budget.unlimited && this.#budget.remainingUsd() < this.#minCallUsd - 1e-9) return undefined;
+    const ready = this.candidates.filter(
+      (c) => !c.finding && !c.running && !c.outOfBudget && c.attempts < MAX_ATTEMPTS && !done.has(c.candidate.id),
+    );
     return ready.find((c) => c.attempts === 0) ?? ready[0];
   }
 
   start(c: CandidateState): Budget {
-    const root = this.#budget;
-    const amount = Math.min(Math.max(c.needUsd, this.#fullUsd), root.freeUsd);
-    const budget = root.split(amount);
-    const available = () => Math.min(Math.max(0, amount * MAX_VERIFY_GROWTH - budget.limitUsd), root.freeUsd);
-    budget.lender = {
-      available,
-      // Borrow in small chunks to avoid hitting the lender on every model call.
-      lend: (usd) => budget.grow(Math.min(Math.max(usd, this.#leastUsd / 2), available())),
-    };
     c.running = true;
     this.beginVerify(c); // Unlike ScanState, there is no queue wait here so execution begins immediately.
-    return budget;
+    return this.#budget;
   }
 
   beginVerify(c: CandidateState) {
     beginAttempt(c);
   }
 
-  endVerify(c: CandidateState, outcome: AgentOutcome, budget: Budget): string {
-    // Retrying with the same allowance after hitting the budget limit would stop at the same point.
-    c.needUsd = outcome.status === "budget" ? Math.max(this.#leastUsd, budget.spentUsd * 1.5) : this.#leastUsd;
+  endVerify(c: CandidateState, outcome: AgentOutcome): string {
+    c.outOfBudget = outcome.status === "budget";
     endAttempt(c, outcome);
-    budget.close();
     return "";
   }
 

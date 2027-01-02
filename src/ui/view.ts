@@ -126,8 +126,9 @@ function headerLine(s: State, w: number, left: number): { line: string; coverage
   const { report, units, undone } = run;
   const spent = live ? live.spentUsd : report.cost.spentUsd;
   const limit = live ? live.limitUsd : report.cost.limitUsd;
-  const costRatio = limit > 0 ? spent / limit : 0;
-  const costText = `${usd(spent)} / ${usd(limit)}`;
+  const hasLimit = limit !== null && Number.isFinite(limit) && limit > 0;
+  const costRatio = hasLimit ? spent / limit : 0;
+  const costText = hasLimit ? `${usd(spent)} / ${usd(limit)}` : usd(spent);
   const costPart = (costRatio > 0.85 ? warn : dim)(costText);
   let covText = "";
   let covPart = "";
@@ -708,8 +709,14 @@ export function summary(s: State): string[] {
   const sure = run.findings.filter((f) => f.status === "confirmed");
   const most = 20;
   const later = run.laterUsd + (scanning ? 0 : live?.spentUsd ?? 0);
+  const summarySpent = scanning ? live!.spentUsd : report.cost.spentUsd;
+  const summaryLimit = report.cost.limitUsd;
+  const summaryCost =
+    summaryLimit !== null && Number.isFinite(summaryLimit) && summaryLimit > 0
+      ? `${usd(summarySpent)} / ${usd(summaryLimit)}`
+      : usd(summarySpent);
   return [
-    t(report.complete ? "{0}  complete  {1}  {2}" : "{0}  INCOMPLETE  {1}  {2}", run.target, scanning ? span(live!.seconds) : run.duration, `${usd(scanning ? live!.spentUsd : report.cost.spentUsd)} / ${usd(report.cost.limitUsd)}`), "",
+    t(report.complete ? "{0}  complete  {1}  {2}" : "{0}  INCOMPLETE  {1}  {2}", run.target, scanning ? span(live!.seconds) : run.duration, summaryCost), "",
     count.confirmed ? t("Confirmed bugs: {0}", count.confirmed) : t("Confirmed bugs: 0 (this does not mean there are no bugs)"),
     ...sure.slice(0, most).flatMap((f) => [`  ${MARK.confirmed} ${pad(maybe(SHORT[f.data.candidate.severity] ?? "?"), 4)}  ${f.id}  ${f.title}`, `      ${f.place}`]),
     ...(sure.length > most ? [`  ${t("and {0} more", sure.length - most)}`] : []),
