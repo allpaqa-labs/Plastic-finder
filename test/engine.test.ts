@@ -15,7 +15,11 @@ import { deepseekPrices } from "./scan-fakes.ts";
 const never = new AbortController().signal;
 const finish = (report: string): ScriptedReply => ({ calls: [{ name: "agent_finish", input: { report } }] });
 const turnOf = (r: ModelRequest) => r.messages.filter((m) => m.role === "assistant").length;
-const lastText = (r: ModelRequest) => r.messages.at(-1)!.content;
+const isWarning = (m: Message) => m.role === "user" && m.transient === true;
+/** Last message kept in the history, skipping warnings attached to this call only. */
+const lastText = (r: ModelRequest) => r.messages.findLast((m) => !isWarning(m))!.content;
+/** Stage labels of the warnings attached to this call. */
+const stages = (r: ModelRequest) => r.messages.filter(isWarning).map((m) => /^\[(\w+)\]/.exec(m.content)?.[1]);
 const child = (task: string, budget: Budget) => ({ role: "hunter" as const, subject: task, system: "hunter", task, budget, tools: [agentFinish] });
 
 function solo(script: (r: ModelRequest) => ScriptedReply | Promise<ScriptedReply>, budget = new Budget(1)) {
@@ -162,11 +166,12 @@ test("上限が近づくと3段階(NOTICE/URGENT/CRITICAL)でまとめを促し�
   const outcome = await s.run(never, 1000);
   assert.equal(outcome.status, "budget");
   assert.ok(budget.spentUsd <= 1 + 1e-9);
-  const notices = s.model.requests.at(-1)!.messages.filter((m) => m.role === "user" && m.content.includes("費用の上限")).map((m) => m.content);
-  assert.equal(notices.length, 3);
-  assert.match(notices[0]!, /^\[NOTICE\]/);
-  assert.match(notices[1]!, /^\[URGENT\]/);
-  assert.match(notices[2]!, /^\[CRITICAL\]/);
+  const { requests } = s.model;
+  assert.deepEqual([...new Set(requests.map((r) => stages(r).join()))], ["", "NOTICE", "URGENT", "CRITICAL"]);
+  // A warning is sent with one call only: what follows never contains it, so the history stays append-only.
+  const history = (r: ModelRequest) => r.messages.filter((m) => !isWarning(m));
+  assert.deepEqual(requests.at(-1)!.messages.slice(0, -1), history(requests.at(-1)!));
+  assert.deepEqual(history(requests.at(-1)!).slice(0, history(requests[75]!).length), history(requests[75]!));
 });
 
 test("予算: 並列に確保しても上限を超えず、空きを待ってから進む", async () => {
@@ -522,34 +527,19 @@ test("予算: 全体の上限を増やすと、待っている呼び出しが進
   for (const bad of [0, -1, NaN, Infinity]) assert.throws(() => budget.raise(bad));
 });
 
-test("費用が足りなくなったら refill を待ち、足されれば続け、まとめの指示も出し直す", async () => {
-  const run = async (answers: Array<{ usd: number; text: string | undefined }>) => {
-    const budget = new Budget(0.05);
-    const model = new ScriptedModel(() => ({ calls: [{ name: "nope", input: {} }], costUsd: 0.01 }));
-    const outcome = await runAgent(
-      {
-        id: "a", role: "chief", subject: "", budget, system: "s", task: "t", tools: [agentFinish],
-        async refill() {
-          const answer = answers.shift();
-          if (answer?.usd) budget.raise(answer.usd);
-          return answer?.text;
-        },
-      },
-      { model },
-      never,
-    );
-    const users = model.requests.at(-1)!.messages.filter((m) => m.role === "user").map((m) => m.content);
-    return { outcome, model, users };
-  };
-  const twice = await run([{ usd: 0.05, text: "足した" }, { usd: 0.03, text: "" }]);
-  assert.equal(twice.outcome.status, "budget");
-  assert.deepEqual([twice.model.requests.length, twice.outcome.turns], [13, 14]);
-  assert.deepEqual(twice.users.map((u) => u.slice(0, 8)), ["t", "[URGENT]", "[CRITICA", "足した", "[NOTICE]", "[URGENT]", "[CRITICA", "[URGENT]", "[CRITICA"]);
-  // Conversation history is strictly append-only.
-  const [before, after] = [twice.model.requests[4]!.messages, twice.model.requests[12]!.messages];
-  assert.deepEqual(after.slice(0, before.length), before);
-  const none = await run([]);
-  assert.deepEqual([none.outcome.status, none.model.requests.length], ["budget", 5]);
+test("対話モード: chiefも上限で待ち、予算が足されたら、会話に何も足さずに同じ呼び出しから続ける", async () => {
+  const budget = new Budget(0.05);
+  const added = [0.05, 0.03];
+  budget.setPauseHandler(async () => {
+    const usd = added.shift();
+    if (usd) budget.raise(usd);
+    return usd !== undefined;
+  });
+  const model = new ScriptedModel(() => ({ calls: [{ name: "echo", input: { text: "x" } }], costUsd: 0.01 }));
+  const outcome = await runAgent({ id: "a", role: "chief", subject: "", budget, system: "s", task: "t", tools: [echo, agentFinish] }, { model }, never);
+  assert.deepEqual([outcome.status, model.requests.length, outcome.turns], ["budget", 13, 14]);
+  const last = model.requests.at(-1)!.messages;
+  assert.deepEqual(last.filter((m) => m.role === "user" && !isWarning(m)).map((m) => m.content), ["t"]);
 });
 
 test("一時停止: 始めた呼び出しとツールは終わらせ、全部終わってから知らせ、次は再開するまで呼ばない", async () => {
@@ -599,27 +589,35 @@ test("一時停止: 再試行を待つ間に止めると、再開するまで呼
   }
 });
 
-test("chiefの費用が尽きても、動いている子が終わるまで待ってから refill を呼ぶ", async () => {
+test("予算: 待つ間に他の呼び出しが予算を使ったら、出力の上限を残りに合わせて決め直す", async () => {
+  const budget = new Budget(1);
+  const other = await budget.reserve(0.9, never);
+  const model = new ScriptedModel(() => finish("ok"), { prices: { cost: () => 0, max: (_, output) => output * 1e-5 } });
+  const done = runAgent({ id: "a", role: "hunter", subject: "", budget, system: "s", task: "t", tools: [agentFinish], maxTokens: 32_000, minTokens: 1_000 }, { model }, never);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(model.requests.length, 0);
+  other(0.9);
+  assert.equal((await done).status, "finished");
+  assert.deepEqual(model.requests.map((r) => r.maxTokens), [8_000]);
+});
+
+test("対話モード: 足さずに終えると、子は止まり、chiefだけが残りの予算で総括する", async () => {
   const log: string[] = [];
-  const budget = new Budget(0.03);
-  const release = Promise.withResolvers<void>();
-  const model = new ScriptedModel(async (r) => {
-    if (r.messages[0]!.content === "hunter") {
-      await release.promise;
-      return { ...finish("ok"), costUsd: 0.01 };
-    }
-    if (turnOf(r) === 0) return { calls: [{ name: "dispatch", input: {} }], costUsd: 0.01 };
-    // chief runs out on the next call; the child only becomes runnable afterward.
-    if (turnOf(r) === 1) setImmediate(() => (log.push("子が動く"), release.resolve()));
-    return { calls: [{ name: "agents_wait2", input: {} }], costUsd: 0.015 };
-  });
+  const budget = new Budget(0.1);
+  budget.setPauseHandler(async () => (log.push("ask"), false));
+  const model = new ScriptedModel(() => ({ calls: [{ name: "echo", input: { text: "x" } }], costUsd: 0.025 }), { maxCostUsd: 0.025 });
+  const chief = new ScriptedModel((r) => {
+    if (turnOf(r) === 0) return { calls: [{ name: "dispatch", input: {} }], costUsd: 0.005 };
+    return { calls: [lastText(r).includes('"active":[]') ? { name: "scan_finish", input: { summary: "総括" } } : { name: "agents_wait", input: {} }], costUsd: 0.005 };
+  }, { maxCostUsd: 0.005 });
   const coordinator: Coordinator = new Coordinator(
-    { model, onEvent: (e) => e.type === "agent_ended" && log.push(`${e.agentId} ${e.outcome.status}`) },
-    { maxParallel: 1, refill: async () => (log.push("refill"), undefined) },
+    { model, roleModels: { chief }, onEvent: (e) => e.type === "agent_ended" && log.push(`${e.agentId} ${e.outcome.status}`) },
+    { maxParallel: 1 },
   );
-  const dispatch = defineTool({ name: "dispatch", description: "", input: z.object({}), execute: () => coordinator.spawn("x", child("x", budget)) });
+  const dispatch = defineTool({ name: "dispatch", description: "", input: z.object({}), execute: () => coordinator.spawn("x", { ...child("x", budget), tools: [echo, agentFinish] }) });
   await coordinator.run({ role: "chief", subject: "", system: "chief", task: "t", budget, tools: [dispatch] });
-  assert.deepEqual(log, ["子が動く", "agent-1 finished", "refill", "chief budget"]);
+  assert.deepEqual(log, ["ask", "agent-1 budget", "chief finished"]);
+  assert.ok(budget.spentUsd > 0.085 && budget.spentUsd <= 0.1 + 1e-9, String(budget.spentUsd));
 });
 
 test("検証の列は別に数え、調査の列が埋まっていても待たない。どちらの列も上限を守る", { timeout: 5_000 }, async () => {
@@ -704,9 +702,8 @@ test("やり取りの上限が近づくと段階的に警告を出し、残り2�
   const s = solo(() => ({ calls: [{ name: "echo", input: { text: "x" } }] }));
   const outcome = await s.run(never, 10);
   assert.equal(outcome.status, "turn_limit");
-  const msgs = s.model.requests.at(-1)!.messages.filter((m) => m.role === "user").map((m) => m.content);
-  assert.ok(msgs.some((m) => m.startsWith("[NOTICE]") && m.includes("やり取りの上限")), msgs.join("\n"));
-  assert.ok(msgs.some((m) => m.startsWith("[CRITICAL]") && m.includes("次の応答が最後になる見込みです")), msgs.join("\n"));
+  assert.deepEqual(s.model.requests.map((r) => stages(r).join()), ["", "", "", "", "", "", "NOTICE", "NOTICE", "CRITICAL", "CRITICAL"]);
+  assert.match(s.model.requests.at(-1)!.messages.at(-1)!.content, /やり取りの上限[\s\S]*次の応答が最後になる見込みです/);
 });
 
 test("予算: サブエージェントはポーズハンドラでコンテキストを保持したまま待機し、予算追加で続きから再開する", async () => {
@@ -736,6 +733,58 @@ test("予算: expectedUsd を使うとキャッシュ前提の並列呼び出し
   r1(0.02);
   r2(0.02);
   assert.ok(Math.abs(budget.spentUsd - 0.04) < 1e-9);
+});
+
+const echo = defineTool({ name: "echo", description: "", input: z.object({ text: z.string() }), execute: ({ text }) => text });
+const parkedHunter = async (raiseUsd: number) => {
+  const budget = new Budget(1);
+  budget.setPauseHandler(async () => (budget.raise(raiseUsd), true));
+  const model = new ScriptedModel((r) => (turnOf(r) < 7 ? { calls: [{ name: "echo", input: { text: "x" } }], costUsd: 0.14 } : finish("ok")), { maxCostUsd: 0.1 });
+  const outcome = await runAgent({ id: "a", role: "hunter", subject: "", budget, system: "s", task: "t", tools: [echo, agentFinish] }, { model }, never);
+  assert.equal(outcome.status, "finished");
+  return model.requests;
+};
+
+test("対話モード: 予算が足されたら、次の呼び出しから警告が消える。わずかなら残る", async () => {
+  // 0.14 per call: the eighth call no longer fits and waits for funds.
+  const before = ["", "", "", "", "", "NOTICE", "NOTICE"];
+  const plenty = await parkedHunter(9);
+  assert.deepEqual(plenty.map((r) => stages(r).join()), [...before, ""]);
+  assert.match(plenty[6]!.messages.at(-1)!.content, /利用者が続けるかを決めるまで全員が一時停止します/);
+  assert.deepEqual((await parkedHunter(0.12)).map((r) => stages(r).join()), [...before, "URGENT"]);
+});
+
+test("予算: 上振れの見込み(riskUsd)が収まる間だけ並列に進み、収まらなくても1件だけなら進む", async () => {
+  const budget = new Budget(1);
+  const options = { expectedUsd: 0.1, riskUsd: 0.45 };
+  const first = await budget.reserve(2, never, options);
+  const second = await budget.reserve(2, never, options);
+  let started = false;
+  const third = budget.reserve(2, never, options).then((settle) => ((started = true), settle));
+  await sleep(5);
+  assert.equal(started, false);
+  first(0.45);
+  await sleep(5);
+  assert.equal(started, false); // 0.45 spent + 0.45 in flight + 0.45 > 1.
+  second(0.45);
+  (await third)(0.05);
+  assert.equal(budget.inFlightUsd, 0);
+});
+
+test("予算: 並列のエージェントが出力の上限まで使っても、上限を超えない", async () => {
+  const budget = new Budget(0.1);
+  const model = new ScriptedModel(
+    (r) => ({ calls: [{ name: "echo", input: { text: "x" } }], outputTokens: turnOf(r) % 3 === 2 ? 64_000 : 500, delayMs: 1 }),
+    { prices: deepseekPrices() },
+  );
+  const outcomes = await Promise.all(
+    Array.from({ length: 6 }, (_, i) =>
+      runAgent({ id: `a${i}`, role: "hunter", subject: "", budget, system: "s", task: "t", tools: [echo, agentFinish], maxTokens: 16_000, minTokens: 8_192 }, { model }, never),
+    ),
+  );
+  assert.deepEqual(new Set(outcomes.map((o) => o.status)), new Set(["budget"]));
+  const overrun = model.maxCostUsd(0, 8_192);
+  assert.ok(budget.spentUsd > 0.08 && budget.spentUsd <= 0.1 + overrun, String(budget.spentUsd));
 });
 
 test("ツール出力上限(outputLimitBytes)は残り予算が少なくても予算連動で縮小しない", async () => {

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { availableParallelism, totalmem } from "node:os";
 import { dirname, join } from "node:path";
-import type { SetupStatus, SourceFile } from "../contracts.ts";
+import type { SetupStatus, SourceFile, UnrunnablePath, Vm } from "../contracts.ts";
 import { COVER_FLAGS, mainTest, workEnv } from "../languages/go.ts";
 import { compile, errorsOf, hasUnitTests, isWasmComponent, needsFeatures, type Package, parsePackages, RUSTC_WRAPPER, RUSTC_WRAPPER_SCRIPT, targetFlags } from "../languages/rust.ts";
 import { type Machine, type MachineOptions, type Machines, msbHome, publicInternet, type RestorableSnapshot, sdk } from "./machines.ts";
@@ -31,7 +31,8 @@ export interface Ready {
   env: Record<string, string>;
 }
 
-const NATIVE_CACHE_VERSION = "v1";
+/** Bump when the tools installed by `fetch` or what `warm` records about the target change. */
+const NATIVE_CACHE_VERSION = "v2";
 const MAX_NATIVE_CACHE_ENTRIES = 2;
 
 export interface NativeCacheEntry {
@@ -43,6 +44,7 @@ export interface NativeCacheEntry {
   env: Record<string, string>;
   ready: boolean;
   limits: string[];
+  unrunnablePaths?: UnrunnablePath[];
   lastUsedAt: number;
 }
 
@@ -198,6 +200,7 @@ export async function prepareNative(kind: "rust" | "go", input: NativeInput): Pr
         await saveNativeCache(entries);
         if (!hit.ready) setup.ready = false;
         if (hit.limits.length > 0) (setup.limits ??= []).push(...hit.limits);
+        if (hit.unrunnablePaths?.length) (setup.unrunnablePaths ??= []).push(...hit.unrunnablePaths);
         onProgress(t("Reusing cached {0} build", tool.label));
         return { snapshot: cachedReady, env: { ...plain, ...hit.env } };
       }
@@ -269,6 +272,7 @@ export async function prepareNative(kind: "rust" | "go", input: NativeInput): Pr
 
   onProgress(t("Compiling the {0} code (this can take several minutes)", tool.label));
   const limitsBefore = setup.limits?.length ?? 0;
+  const unrunnableBefore = setup.unrunnablePaths?.length ?? 0;
   const readyBefore = setup.ready;
   const base = await machines.restore(`${kind}-base`, fetched, MACHINE, signal, (b) =>
     b.cpus(CPUS).memory(memory).envs({ ...plain, ...env }).maxDurationSeconds(VM_SECONDS),
@@ -278,6 +282,7 @@ export async function prepareNative(kind: "rust" | "go", input: NativeInput): Pr
     if (assetsTar) await unpack(base, assetsTar, signal);
     await tool.warm(base, input);
     const addedLimits = (setup.limits ?? []).slice(limitsBefore);
+    const addedUnrunnable = (setup.unrunnablePaths ?? []).slice(unrunnableBefore);
     const warmReady = setup.ready || !readyBefore;
     let built: RestorableSnapshot;
     let readyCached = false;
@@ -302,6 +307,7 @@ export async function prepareNative(kind: "rust" | "go", input: NativeInput): Pr
         env,
         ready: warmReady,
         limits: addedLimits,
+        ...(addedUnrunnable.length > 0 && { unrunnablePaths: addedUnrunnable }),
         lastUsedAt: Date.now(),
       });
       const { kept, removeSnapshots } = planNativeCacheEviction(entries);
@@ -364,6 +370,33 @@ const foldersWith = (files: readonly SourceFile[], name: string) =>
 
 const shown = (path: string) => path.replace(/^\/work\/?/, "") || ".";
 
+/** Relative directory prefix for a Cargo manifest path inside `/work` ("" for root, otherwise trailing "/"). */
+export function cratePrefix(manifestPath: string): string {
+  const dir = shown(dirname(manifestPath));
+  return dir === "." ? "" : `${dir}/`;
+}
+
+/** Marks one crate as unrunnable, leaving out crates nested in its folder (a root crate would otherwise cover the whole workspace). */
+export function unrunnableCrate(p: Package, files: readonly SourceFile[], reason: string): UnrunnablePath {
+  const prefix = cratePrefix(p.manifest_path);
+  const except = files
+    .filter((f) => f.path.endsWith("/Cargo.toml") && f.path.startsWith(prefix) && f.path !== `${prefix}Cargo.toml`)
+    .map((f) => f.path.slice(0, -"Cargo.toml".length));
+  return { prefix, ...(except.length > 0 && { except }), language: "rust", reason };
+}
+
+/** Builds `UnrunnablePath` records for Wasm component crates that cannot be compiled via plain `cargo test`. */
+export function wasmUnrunnablePaths(packages: readonly Package[], files: readonly SourceFile[]): UnrunnablePath[] {
+  return packages
+    .filter(isWasmComponent)
+    .map((p) => unrunnableCrate(p, files, rt("Crate {0} is a Wasm component (cargo-component) and cannot be compiled here.", p.name)));
+}
+
+function addUnrunnable(setup: SetupStatus, entry: UnrunnablePath) {
+  const list = (setup.unrunnablePaths ??= []);
+  if (!list.some((e) => e.prefix === entry.prefix && e.language === entry.language)) list.push(entry);
+}
+
 // ───── Rust ─────
 
 async function fetchRust(machine: Machine, input: NativeInput) {
@@ -374,7 +407,7 @@ async function fetchRust(machine: Machine, input: NativeInput) {
   const env: Record<string, string> = {};
 
   // Install the Rust version pinned by the repo if possible; otherwise fall back to the image's default.
-  const addTools = 'cd "$1" && rustup set profile minimal && rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install || exit 1; cd "$1" && rustup component add llvm-tools';
+  const addTools = 'cd "$1" && rustup set profile minimal && rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install || exit 1; cd "$1" && rustup component add llvm-tools && { rustup component add clippy || :; }'; // Clippy only gives hints, so it may be missing.
   const pinned = files.map((f) => f.path).filter((p) => /(^|\/)rust-toolchain(\.toml)?$/.test(p) && !NOT_OURS.test(p));
   for (const dir of new Set(["/", ...pinned.map((p) => dirname(`/work/${p}`))])) {
     const r = await sh(addTools, dir);
@@ -421,6 +454,35 @@ async function workspaces(machine: Machine, { files, signal }: NativeInput, env:
   return [...roots];
 }
 
+/**
+ * Pre-compiles every unit-testable target of a crate. A repro needs only the one target containing its file, so a failing
+ * target (e.g. a library whose own tests no longer compile) does not stop the rest. `broken` is set only when nothing can run.
+ */
+export async function warmCrate(vm: Vm, p: Package, until: number, signal: AbortSignal): Promise<{ problem?: string; partial?: boolean; broken?: string }> {
+  const options = () => ({ signal, timeoutMs: Math.max(10_000, until - Date.now()) });
+  let compiled = 0;
+  let problem: string | undefined;
+  let broken: string | undefined;
+  for (const target of p.targets.filter((t) => hasUnitTests(t) && !needsFeatures(t))) {
+    const args = targetFlags(target);
+    let r = await compile(vm, p, args, options());
+    // Retry single-threaded compilation if parallel rustc ran out of memory.
+    if (r.code !== 0 && /signal: 9|SIGKILL|memory allocation/.test(r.stderr)) r = await compile(vm, p, ["-j", "1", ...args], options());
+    if (r.code === 0) {
+      compiled++;
+      continue;
+    }
+    problem ??= r.timedOut ? rt("timed out") : errorsOf(r.stderr, 300);
+    if (r.timedOut) return { problem, partial: compiled > 0 }; // Unknown rather than broken: a runner may still finish compiling it.
+    broken ??= errorsOf(r.stderr, 200);
+  }
+  if (problem === undefined) return {};
+  if (compiled > 0) return { problem, partial: true };
+  // Runners also try `--all-features`, which can make a crate compile that does not by default.
+  const featuresMayHelp = Object.keys(p.features ?? {}).length > 0 || p.targets.some(needsFeatures);
+  return { problem, ...(broken !== undefined && !featuresMayHelp && { broken }) };
+}
+
 async function warmRust(machine: Machine, input: NativeInput) {
   const { files, signal, onProgress } = input;
   const size = (p: Package) => files.reduce((sum, f) => (f.path.endsWith(".rs") && `/work/${f.path}`.startsWith(dirname(p.manifest_path)) ? sum + f.lines : sum), 0);
@@ -443,12 +505,14 @@ async function warmRust(machine: Machine, input: NativeInput) {
         wasmCrates.slice(0, 8).map((p) => p.name).join(", "),
       ),
     );
+    for (const entry of wasmUnrunnablePaths(wasmCrates, files)) addUnrunnable(input.setup, entry);
   }
   const packages = allPackages.filter((p) => !isWasmComponent(p));
   packages.sort((a, b) => size(b) - size(a)); // Build largest crates first in case the pre-compile deadline hits.
 
   const until = Date.now() + BUILD_DEADLINE_MS;
   const problems: string[] = [];
+  const partial: string[] = [];
   for (const [i, p] of packages.entries()) {
     const left = until - Date.now();
     if (left < 10_000) {
@@ -456,17 +520,14 @@ async function warmRust(machine: Machine, input: NativeInput) {
       break;
     }
     if (packages.length > 1) onProgress(t("Compiling {0} ({1} of {2})", p.name, i + 1, packages.length));
-    for (const target of p.targets.filter((t) => hasUnitTests(t) && !needsFeatures(t))) {
-      const args = targetFlags(target);
-      let r = await compile(machine, p, args, { signal, timeoutMs: Math.max(10_000, until - Date.now()) });
-      // Retry single-threaded compilation if parallel rustc ran out of memory.
-      if (r.code !== 0 && /signal: 9|SIGKILL|memory allocation/.test(r.stderr)) r = await compile(machine, p, ["-j", "1", ...args], { signal, timeoutMs: Math.max(10_000, until - Date.now()) });
-      if (r.code === 0) continue;
-      problems.push(`${p.name} (${r.timedOut ? rt("timed out") : errorsOf(r.stderr, 300)})`);
-      break;
+    const result = await warmCrate(machine, p, until, signal);
+    if (result.problem !== undefined) (result.partial ? partial : problems).push(`${p.name} (${result.problem})`);
+    if (result.broken !== undefined) {
+      addUnrunnable(input.setup, unrunnableCrate(p, files, rt("Crate {0} does not compile here: {1}", p.name, result.broken.replace(/\s+/g, " "))));
     }
   }
   report(input, "crate", problems, packages.length);
+  for (const problem of partial.slice(0, MAX_NOTED)) failed(input, rt("Some bugs in this crate cannot be confirmed, because part of it does not compile here: {0}", problem));
 }
 
 function report(input: NativeInput, unit: "crate" | "module", problems: string[], total: number) {

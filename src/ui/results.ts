@@ -3,7 +3,7 @@ import { DEFAULT_SCAN_MODE, normalizeScanMode } from "../agents/mode.ts";
 import type { UserSettings } from "../cli/settings.ts";
 import type { ScanEvent, ScanJob, ScanMode, ScanReport, TriageStatus, VerifyEvent, VerifyJob } from "../contracts.ts";
 import { type Lang, many, t } from "../i18n/index.ts";
-import { answer, type Ask, askBudget, askConsent, askDepth, askEffort, askModel, type AskStep, type ModelMenu, type Plan, previousStep } from "./ask.ts";
+import { answer, type Ask, askConsent, askDepth, askEffort, askModel, type AskStep, type ModelMenu, type Plan, previousStep } from "./ask.ts";
 import { DEFAULT_WORKER_EFFORT, normalizeWorkerEffort } from "../model/intensity.ts";
 import { COMMANDS, completeArgument, completeFromMenu, executeCommand, matching, named, NEEDS_ARG } from "./commands.ts";
 import { editLine, insertLine } from "./input.ts";
@@ -260,7 +260,7 @@ export function observe(s: State, report: ScanReport): State {
   return follow(s, { ...s, run: assign(viewOf(s.run!.id, report, s.run!.path, s.run), runningAgents(s.live)) });
 }
 
-/** Starts verification (optional `targetIds` limits to specific candidates), prompting for budget first if omitted. */
+/** Starts verification (optional `targetIds` limits to specific candidates), using the configured default budget if omitted. */
 export function verify(s: State, budgetUsd?: number, targetIds?: readonly string[]): State {
   if (!targetIds && s.live?.kind === "scan" && s.live.paused && !s.live.paused.asked && !s.live.stopping) {
     return { ...s, selected: undefined, scroll: 0, detail: EMPTY_DETAIL, live: { ...s.live, paused: pointToVerify(s.live.paused) } };
@@ -392,7 +392,7 @@ function pressSetup(s: State, setup: Setup, key: string): State | undefined {
   return setup.next ? begin(done, setup.next.plan, setup.next.budgetUsd, "", setup.next.mode) : done;
 }
 
-/** Launches a scan/resume/verify once budget is chosen, prompting for API key or upload consent first if needed. */
+/** Launches a scan/resume/verify once pre-flight options are chosen, prompting for API key or upload consent first if needed. */
 export function begin(s: State, plan: Plan, budgetUsd: number, agreed = "", mode?: ScanMode | undefined): State {
   const chosenMode = mode ?? s.choosing?.mode;
   if (!agreed)
@@ -792,14 +792,11 @@ export function press(before: State, key: string): State | undefined {
         const currentEffort = effort ?? normalizeWorkerEffort(s.source.settings?.().workerEffort, DEFAULT_WORKER_EFFORT);
         return { ...s, choosing: { ...askEffort(plan, currentEffort, steps, { mode, models }), budgetUsd } };
       }
-      if (prev === "budget") return { ...s, choosing: { ...askBudget(plan, steps, { mode, effort, models }), budgetUsd } };
       return s;
     }
     return next === "cancel"
       ? { ...s, choosing: undefined }
-      : next === "agree"
-        ? begin(s, plan, budgetUsd || defaultBudgetUsd(s), consent!.host, mode)
-        : begin(s, plan, next, "", mode);
+      : begin(s, plan, budgetUsd || defaultBudgetUsd(s), consent!.host, mode);
   }
   const menu = matching(s);
   if (menu.length && step) return { ...s, menu: (s.menu + step + menu.length) % menu.length };

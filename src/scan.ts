@@ -2,7 +2,7 @@ import { chiefSpec } from "./agents/chief.ts";
 import { DEFAULT_SCAN_MODE, normalizeScanMode } from "./agents/mode.ts";
 import { DEFAULT_WORKER_EFFORT, normalizeWorkerEffort, type WorkerEffort } from "./model/intensity.ts";
 import { type SavedUnitProgress, ScanState } from "./agents/state.ts";
-import { runStaticTriage } from "./analysis/triage.ts";
+import { type LintSummary, runStaticTriage } from "./analysis/triage.ts";
 import type {
   AgentInfo,
   CollectProfile,
@@ -21,6 +21,7 @@ import { Budget } from "./engine/budget.ts";
 import { Coordinator } from "./engine/coordinator.ts";
 import type { Gate } from "./engine/gate.ts";
 import { abortable } from "./engine/tools.ts";
+import { detectLanguages, isCompiled } from "./languages/index.ts";
 import { reportLang, rt, t } from "./i18n/index.ts";
 import type { ModelClient } from "./model/types.ts";
 
@@ -126,12 +127,14 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
 
   let profile: ProjectProfile;
   let profileError: string | undefined;
-  const [profileResult, triage] = await Promise.all([
+  const languages = project.setup.languages ?? detectLanguages(project.files);
+  const lintStop = new AbortController();
+  const [profileResult, scriptLint] = await Promise.all([
     deps.collectProfile(project, signal).then(
       (ok) => ({ ok }),
       (error) => ({ error }),
     ),
-    runStaticTriage(project, signal).catch(() => new Map<string, { count: number; samples: string[] }>()),
+    runStaticTriage(project, languages.filter((l) => !isCompiled(l)), signal),
   ]);
   if ("ok" in profileResult) {
     profile = profileResult.ok;
@@ -139,12 +142,17 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
     profileError = describe(profileResult.error);
     profile = { files: project.files.map(sizeOnly) };
   }
-  for (const file of profile.files) {
-    const info = triage.get(file.path);
-    if (!info) continue;
-    file.lintCount = info.count;
-    file.lintSamples = info.samples;
-  }
+  const addLint = (lint: LintSummary) => {
+    for (const file of profile.files) {
+      const info = lint.get(file.path);
+      if (!info) continue;
+      file.lintCount = info.count;
+      file.lintSamples = info.samples;
+    }
+  };
+  addLint(scriptLint);
+  // Compiled languages may still be building, so planning does not wait for their linters. Hunters dispatched later see the results.
+  const lintAdded = runStaticTriage(project, languages.filter(isCompiled), AbortSignal.any([signal, lintStop.signal])).then(addLint);
 
   const state = new ScanState({
     project,
@@ -171,7 +179,7 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
   let declinedBudget = false;
   let activeBudgetAsk: Promise<string | undefined> | undefined;
   if (options.pausable && !budget.unlimited) {
-    budget.setPauseHandler(async () => (await askForBudget(signal)) !== undefined);
+    budget.setPauseHandler(async () => (await askForBudget(signal, { units: 0, candidates: 0 })) !== undefined);
   }
   const runnable = !signal.aborted && project.files.length > 0;
   if (runnable) {
@@ -188,6 +196,8 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
   if (profileError !== undefined && !signal.aborted) problem(rt("Could not collect metrics. Planning from size only: {0}", profileError));
   const chief = await runChief();
   await state.settled();
+  lintStop.abort();
+  await lintAdded;
 
   for (const u of state.units.values()) {
     if (u.status === "pending" && !u.note) {
@@ -245,7 +255,7 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
     const startId = resumeFrom ? (store.nextAgentSeq?.(runId) ?? 1) : 1;
     const coordinator: Coordinator = new Coordinator(
       { model, ...(deps.roleModels && { roleModels: deps.roleModels }), onEvent, gate: options.gate },
-      { maxParallel: options.maxParallel, signal, startId, refuseFinish: () => state.finishRefusal(), refill: options.pausable ? askForBudget : undefined },
+      { maxParallel: options.maxParallel, signal, startId, refuseFinish: () => state.finishRefusal(), refill: options.pausable ? (stop) => askForBudget(stop) : undefined },
     );
     try {
       return (await coordinator.run(chiefSpec(state, () => coordinator))).chief;
@@ -254,10 +264,11 @@ export async function runScan(deps: ScanDeps, options: ScanOptions): Promise<Sca
     }
   }
 
-  async function askForBudget(stop: AbortSignal): Promise<string | undefined> {
+  /** `fallback` asks even with no units or candidates left, for when the chief still needs funds to plan or summarize. */
+  async function askForBudget(stop: AbortSignal, fallback?: NonNullable<ScanState["waiting"]>): Promise<string | undefined> {
     if (declinedBudget) return undefined;
     if (activeBudgetAsk) return await activeBudgetAsk;
-    const { waiting } = state;
+    const waiting = state.waiting ?? fallback;
     if (!waiting) return undefined;
     const work = (async () => {
       await options.gate?.pass(stop); // Do not prompt for budget while paused by the user.

@@ -149,4 +149,7 @@ elif os.path.exists("/work/setup.py"):
 error = install("/deps/pytest", ["pytest"])
 if error:
     notes.append(f"Could not fetch pytest: {error}")
+# Linter used for planning hints only.
+if install("/deps/ruff", ["ruff==0.17.8"]):
+    notes.append("Could not fetch ruff, so the Python code is not linted before planning.")
 print("\n" + json.dumps({"ready": ready, "notes": notes}))

@@ -328,3 +328,23 @@ test("敵対的な256KBの入力でも、どの処理も短時間で終わる", 
   if (process.env.PLASTIC_TIMING) console.log(`最も遅い入力: ${worst.name} ${Math.round(worst.ms)}ms / ${inputs.length}種類`);
   assert.deepEqual(slow, []);
 });
+
+test("collectProfile は主な呼び出し元(importedByFiles)と対応テスト(testFiles)を件数上限付きで記録する", async (t) => {
+  const callers = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`src/caller_${String(i).padStart(2, "0")}.ts`, 'import { core } from "./core.ts";\n']));
+  const { file } = await profile(t, {
+    "src/core.ts": "export const core = 1;\n",
+    ...callers,
+    "test/core.test.ts": 'import { core } from "../src/core.ts";\n',
+    "tests/core.spec.ts": "// stem match only\n",
+    "src/orphan.ts": "export const x = 2;\n",
+  });
+  const core = file("src/core.ts");
+  assert.equal(core.importedBy, 13);
+  assert.equal(core.importedByFiles?.length, 10);
+  assert.equal(core.importedByFiles?.[0], "src/caller_00.ts");
+  assert.ok(!core.importedByFiles?.includes("test/core.test.ts"), "テストファイルは importedByFiles に混ぜず testFiles へ分ける");
+  assert.deepEqual(core.testFiles, ["test/core.test.ts", "tests/core.spec.ts"]);
+  const orphan = file("src/orphan.ts");
+  assert.equal(orphan.importedByFiles, undefined);
+  assert.equal(orphan.testFiles, undefined);
+});

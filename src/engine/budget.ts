@@ -9,8 +9,15 @@ const EPSILON = 1e-9;
 export interface ReserveOptions {
   /** Fraction of the global limit available to this caller (e.g., 0.90 for subagents, 1 for chief). */
   capFraction?: number;
-  /** Calibrated expected cost (reflecting prompt caching) used for reservation and concurrency throttling. Defaults to `maxUsd`. */
+  /** Calibrated expected cost (reflecting prompt caching). A call is refused only when this no longer fits. Defaults to `maxUsd`. */
   expectedUsd?: number;
+  /**
+   * Plausible upper cost (e.g. the reply using its whole output cap) held while other calls are in flight, so that
+   * concurrent overruns cannot add up past the limit. Calls wait for it but are never refused over it. Defaults to `expectedUsd`.
+   */
+  riskUsd?: number;
+  /** The chief: once the user declines more funds, it alone may spend what is left, to write the summary. */
+  lead?: boolean;
 }
 
 /**
@@ -22,8 +29,8 @@ export type BudgetPauseHandler = () => Promise<boolean>;
 
 /**
  * Single global LLM cost limiter (Strix-style).
- * Supports unlimited runs (`Infinity`, the default), an optional scan-wide USD ceiling,
- * and Strix-style context-preserving pause when interactive runs hit the limit.
+ * Supports unlimited runs (`Infinity`, the default) and an optional scan-wide USD ceiling.
+ * At the ceiling, interactive runs park every agent before its next call until the user decides; other runs stop.
  */
 export class Budget {
   #limit: number;
@@ -40,6 +47,7 @@ export class Budget {
   #prompting = false;
   /** True once the user declined to add funds so parked callers exit with `BudgetExceededError`. */
   #ended = false;
+  #revision = 0;
   #parked: PromiseWithResolvers<boolean> | undefined;
 
   constructor(limitUsd: number = Infinity) {
@@ -56,6 +64,20 @@ export class Budget {
 
   get unlimited(): boolean {
     return !Number.isFinite(this.#limit);
+  }
+
+  /** Whether reaching the limit pauses for the user instead of stopping the agents. False once the user declined. */
+  get pausable(): boolean {
+    return !this.unlimited && this.#onExhausted !== undefined && !this.#ended;
+  }
+
+  get declined(): boolean {
+    return this.#ended;
+  }
+
+  /** Changes whenever the user raises the limit or declines, so a call planned beforehand can be planned again. */
+  get revision(): number {
+    return this.#revision;
   }
 
   get spentUsd(): number {
@@ -82,7 +104,7 @@ export class Budget {
     return Number.isFinite(cap) && cap > 0 ? this.#spent / cap : 0;
   }
 
-  /** Register a context-preserving pause handler (Strix `budget_policy = "pause"`). */
+  /** Pause for the user at the limit instead of stopping (Strix's interactive mode). */
   setPauseHandler(handler: BudgetPauseHandler | undefined) {
     this.#onExhausted = handler;
   }
@@ -90,21 +112,13 @@ export class Budget {
   /**
    * Reserve estimated cost before a model call; callers must invoke the returned function to settle actual cost.
    * Uses `expectedUsd` when supplied so prompt-cached concurrent calls are not over-throttled by worst-case `maxUsd`.
+   * Concurrent calls start only while their combined `riskUsd` fits; a call running alone needs just `expectedUsd`, so at most one call can overrun.
    * When a pause handler is installed, callers park with their conversation state intact until budget is raised or declined.
    */
   async reserve(maxUsd: number, signal: AbortSignal, options?: ReserveOptions): Promise<(actualUsd: number) => void> {
-    signal.throwIfAborted();
-    if (this.unlimited) {
-      let settled = false;
-      return (actualUsd) => {
-        if (settled) return;
-        settled = true;
-        this.#spent += actualUsd;
-      };
-    }
-
     const capFraction = options?.capFraction ?? 1;
     const holdUsd = options?.expectedUsd !== undefined ? Math.min(maxUsd, options.expectedUsd) : maxUsd;
+    const riskUsd = Math.max(holdUsd, Math.min(maxUsd, options?.riskUsd ?? holdUsd));
 
     for (;;) {
       signal.throwIfAborted();
@@ -120,7 +134,7 @@ export class Budget {
       // If another caller already triggered a pause cycle, park right here before touching funds.
       if (this.#pausing) {
         const resumed = await this.#waitForPause(signal);
-        if (resumed) continue;
+        if (resumed || options?.lead) continue;
         throw this.#exceeded(capFraction);
       }
 
@@ -136,9 +150,8 @@ export class Budget {
         }
         const cap = this.capUsd(capFraction);
         const remaining = Math.max(0, cap - this.#spent);
-        if (holdUsd > remaining + EPSILON) {
-          // Park subagents (capFraction < 1) with their conversation context intact; chief (capFraction === 1) uses Coordinator refill so it receives the resume message.
-          if (capFraction < 1 && this.#onExhausted && !this.#ended) {
+        if (holdUsd > remaining + EPSILON || (this.#ended && !options?.lead)) {
+          if (this.pausable) {
             this.#beginPause();
             resolve(false);
             return true;
@@ -146,8 +159,8 @@ export class Budget {
           reject(this.#exceeded(capFraction));
           return true;
         }
-        if (this.#spent + this.#inFlight + holdUsd > cap + EPSILON) return false;
-        this.#inFlight += holdUsd;
+        if (this.#inFlightCount > 0 && this.#spent + this.#inFlight + riskUsd > cap + EPSILON) return false;
+        this.#inFlight += riskUsd;
         this.#inFlightCount++;
         resolve(true);
         return true;
@@ -167,7 +180,7 @@ export class Budget {
       return (actualUsd) => {
         if (settled) return;
         settled = true;
-        this.#inFlight = Math.max(0, this.#inFlight - holdUsd);
+        this.#inFlight = Math.max(0, this.#inFlight - riskUsd);
         this.#inFlightCount = Math.max(0, this.#inFlightCount - 1);
         this.#spent += actualUsd;
         if (this.#pausing) this.#maybePrompt();
@@ -182,6 +195,7 @@ export class Budget {
     if (this.unlimited) return;
     this.#limit += amountUsd;
     this.#ended = false;
+    this.#revision++;
     this.#wake();
   }
 
@@ -190,6 +204,11 @@ export class Budget {
     return new BudgetExceededError(
       rt("Reached the cost limit (used {0}, limit {1})", `$${this.#spent.toFixed(4)}`, `$${cap.toFixed(4)}`),
     );
+  }
+
+  #decline() {
+    this.#ended = true;
+    this.#revision++;
   }
 
   #beginPause() {
@@ -206,22 +225,23 @@ export class Budget {
     this.#prompting = true;
     const handler = this.#onExhausted;
     const parked = this.#parked!;
+    const clear = () => {
+      this.#pausing = false;
+      this.#prompting = false;
+      this.#parked = undefined;
+    };
     void Promise.resolve()
       .then(() => handler())
       .then(
         (resumed) => {
-          this.#pausing = false;
-          this.#prompting = false;
-          this.#parked = undefined;
-          if (!resumed) this.#ended = true;
+          clear();
+          if (!resumed) this.#decline();
           parked.resolve(resumed);
           this.#wake();
         },
         (error) => {
-          this.#pausing = false;
-          this.#prompting = false;
-          this.#parked = undefined;
-          this.#ended = true;
+          clear();
+          this.#decline();
           parked.reject(error);
           this.#wake();
         },

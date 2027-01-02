@@ -366,7 +366,7 @@ export class AiSdkClient implements ModelClient {
     const model = this.#createModel(customFetch);
     const messages = toModelMessages(request.messages, this.#provider);
     const tools = toToolSet(request.tools);
-    const providerOptions = providerOptionsFor(this.#provider, this.#modelId, request.intensity);
+    const providerOptions = providerOptionsFor(this.#provider, this.#modelId, request.intensity, !request.messages.some(isTransient));
 
     try {
       const outcome = this.#stream
@@ -657,19 +657,24 @@ function toModelMessages(messages: readonly Message[], provider?: ProviderKind):
       });
     }
   }
+  // Automatic caching would end the cached prefix at the transient message, which the next request no longer contains.
+  const stable = out[messages.findIndex(isTransient) - 1];
+  if (stable && anthropicCache) stable.providerOptions = anthropicCache;
   return out;
 }
 
+const isTransient = (m: Message) => m.role === "user" && m.transient === true;
+
 type ProviderOpts = NonNullable<Parameters<typeof generateText>[0]["providerOptions"]>;
 
-function providerOptionsFor(provider: ProviderKind, model: string, intensity: Intensity): ProviderOpts | undefined {
+function providerOptionsFor(provider: ProviderKind, model: string, intensity: Intensity, autoCache: boolean): ProviderOpts | undefined {
   switch (provider) {
     case "deepseek":
       return { deepseek: { thinking: { type: "enabled" }, reasoningEffort: vendorValue("deepseek", model, intensity) } };
     case "openai":
       return { openai: { reasoningEffort: vendorValue("openai", model, intensity) } };
     case "anthropic":
-      return { anthropic: { thinking: { type: "adaptive" }, effort: vendorValue("anthropic", model, intensity), cacheControl: { type: "ephemeral" } } };
+      return { anthropic: { thinking: { type: "adaptive" }, effort: vendorValue("anthropic", model, intensity), ...(autoCache && { cacheControl: { type: "ephemeral" } }) } };
     case "google":
       return { google: { thinkingConfig: { includeThoughts: true, thinkingLevel: vendorValue("google", model, intensity) } } };
     case "openai-compatible":

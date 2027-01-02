@@ -148,6 +148,24 @@ test("予算は決して超えず、残りは次の検証で続けられる", as
   assert.throws(() => start(undefined, { store }), /no candidates left/);
 });
 
+test("少ない予算で並列に検証しても共倒れにならず、1件ずつのときと同じくらい結論を出す", async () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `c${i + 1}`);
+  const settledWith = async (maxParallel: number, budgetUsd: number) => {
+    const { report } = await run(reportOf(ids.map((id) => waiting(id))), {
+      maxParallel,
+      budgetUsd,
+      // Several reading turns before the submission, as real verifiers do.
+      script: (r, id) => (turnOf(r) < 5 ? use("read_file", { path: "src/a.ts", startLine: 1 + turnOf(r), endLine: 20 }) : confirm(r, id)),
+      model: (script) => new ScriptedModel(async (r) => ({ outputTokens: 3_000, delayMs: 1, ...(await script(r)) }), { prices: deepseekPrices() }),
+    });
+    return report.findings.filter((f) => f.settled).length;
+  };
+  for (const budgetUsd of [0.1, 0.2]) {
+    const [serial, parallel] = [await settledWith(1, budgetUsd), await settledWith(6, budgetUsd)];
+    assert.ok(serial > 0 && parallel >= serial - 1, `$${budgetUsd}: ${serial} / ${parallel}`);
+  }
+});
+
 test("1件も終えられない予算では、対象を開く前に断る", () => {
   let opened = 0;
   const store = fakeStore();
