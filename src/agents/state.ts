@@ -58,6 +58,32 @@ const COMFORTABLE_UNIT_LINES = 2_500;
 /** Minimum USD needed for one small model turn when checking whether a finite budget still has headroom. */
 export const minCallUsd = (model: ModelClient) => model.maxCostUsd(4_000, 1_024);
 
+/**
+ * Paces verifiers that share one finite budget. Started all at once on a small budget they would each stop midway,
+ * spending everything without a single verdict, so another one starts only while every running one can still finish.
+ */
+export class VerifyPacing {
+  #typicalUsd: number;
+  #totalUsd = 0;
+  #count = 0;
+
+  constructor(model: ModelClient) {
+    // Sized for multi-turn reading, runner_exec, and evidence_submit; replaced by observed costs once available.
+    this.#typicalUsd = model.maxCostUsd(80_000, 32_000);
+  }
+
+  /** Whether one more verifier may start next to `running` others. The first one always may. */
+  allows(remainingUsd: number, running: number): boolean {
+    return running === 0 || remainingUsd >= this.#typicalUsd * (running + 1) - 1e-9;
+  }
+
+  observe({ status, costUsd }: AgentOutcome) {
+    if (costUsd <= 0 || status === "stopped" || status === "failed") return;
+    this.#totalUsd += costUsd;
+    this.#typicalUsd = (this.#totalUsd / ++this.#count) * 1.25;
+  }
+}
+
 const NO_PLAN = "計画がまだありません。plan_submit で計画を出してください。";
 
 /** Maximum attempts per work unit or candidate before leaving it incomplete. */
@@ -276,6 +302,7 @@ export class ScanState implements VerifierHost {
   /** Suggested work unit count passed to chief during planning. */
   readonly suggestedUnits: number;
   readonly #minCallUsd: number;
+  readonly #pacing: VerifyPacing;
   #overview = "";
   #nextUnit = 1;
   #nextCandidate = 1;
@@ -294,6 +321,7 @@ export class ScanState implements VerifierHost {
     this.files = new ProjectFiles(deps.project.files);
     this.metrics = new Map(deps.profile.files.map((f) => [f.path, f]));
     this.#minCallUsd = minCallUsd(deps.model);
+    this.#pacing = new VerifyPacing(deps.model);
 
     const { files } = deps.project;
     const totalLines = files.reduce((sum, f) => sum + f.lines, 0);
@@ -585,6 +613,12 @@ export class ScanState implements VerifierHost {
     return budget.unlimited || budget.remainingUsd(SUBAGENT_RESERVE) >= this.#minCallUsd - 1e-9;
   }
 
+  /** Whether another verifier can start without starving the ones already queued or running. */
+  #canStartVerifier(): boolean {
+    const running = [...this.candidates.values()].filter((c) => c.running).length;
+    return this.canDispatchSubagent() && this.#pacing.allows(this.deps.budget.remainingUsd(SUBAGENT_RESERVE), running);
+  }
+
   /** Whether unverified runnable candidates exist that should get priority near the budget ceiling. */
   #hasPendingVerify(): boolean {
     return [...this.candidates.values()].some(
@@ -761,7 +795,7 @@ export class ScanState implements VerifierHost {
     const running = all.filter((c) => c.running).length;
     const dispatchable = all.filter((c) => this.verifiable(c)).length;
     const waitingBudget = all.filter(
-      (c) => !c.finding && !c.running && !this.cannotRunReason(c) && (c.outOfBudget || (c.attempts < this.maxAttempts && !this.canDispatchSubagent())),
+      (c) => !c.finding && !c.running && !this.cannotRunReason(c) && (c.outOfBudget || (c.attempts < this.maxAttempts && !this.#canStartVerifier())),
     ).length;
     return {
       dispatchable,
@@ -774,7 +808,7 @@ export class ScanState implements VerifierHost {
   verifiable(c: CandidateState): boolean {
     if (c.finding || c.running || c.outOfBudget || c.attempts >= this.maxAttempts) return false;
     if (this.cannotRunReason(c)) return false;
-    return this.canDispatchSubagent();
+    return this.#canStartVerifier();
   }
 
   queueVerify(c: CandidateState) {
@@ -808,6 +842,7 @@ export class ScanState implements VerifierHost {
     if (c.attempts >= this.maxAttempts) return `試行${c.attempts}回で上限`;
     const unrunnable = this.cannotRunReason(c);
     if (unrunnable) return `この環境では実行できません (${unrunnable})`;
+    if (this.canDispatchSubagent()) return "残りの予算では、いま動いている検証と同時に進めると、どれも終わらなくなる。agents_wait で報告を受け取った後に、もう一度派遣する";
     return "全体予算の上限に近いため検証を開始できません";
   }
 
@@ -818,6 +853,7 @@ export class ScanState implements VerifierHost {
     } else if (c.begun) {
       c.outOfBudget = false;
     }
+    this.#pacing.observe(outcome);
     endAttempt(c, outcome);
     this.deps.changed?.();
     const { id } = c.candidate;
