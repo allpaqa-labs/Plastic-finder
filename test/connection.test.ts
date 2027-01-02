@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { choose, loadConfig, resolveConnection } from "../src/cli/connection.ts";
+import { choose, loadConfig, parseJsonc, resolveConnection } from "../src/cli/connection.ts";
 import { type CliContext, type CliOptions, UsageError } from "../src/cli/context.ts";
 import { Credentials } from "../src/cli/credentials.ts";
 import { AiSdkClient } from "../src/model/ai-sdk.ts";
@@ -252,4 +252,55 @@ test("料金のカンマ形式と runs/credentials.json は読まない", () => 
 test("openai-compatible の AiSdkClient は base URL なしでは作らない", () => {
   assert.throws(() => new AiSdkClient({ provider: "openai-compatible", apiKey: DEEPSEEK, model: "x" }), /base URL/);
   assert.throws(() => new AiSdkClient({ provider: "openai-compatible", apiKey: "", baseUrl: "https://router.example/v1" }), /plastic\.config\.json/);
+});
+
+test("parseJsonc は文字列内の ,} や ,] を壊さず、閉じていないブロックコメントを拒否する", () => {
+  const parsed = parseJsonc('{\n  // trailing comma and string values\n  "headers": { "X-Obj": "a,}", "X-Arr": "b, ]", /* ok */ },\n}\n') as {
+    headers: Record<string, string>;
+  };
+  assert.deepEqual(parsed.headers, { "X-Obj": "a,}", "X-Arr": "b, ]" });
+  assert.throws(() => parseJsonc('{"a": 1} /* unterminated'), SyntaxError);
+});
+
+test("role で別の組み込みプロバイダーや provider/model を指定すると、その公式 URL・料金・キーを使う", () => {
+  withDir((dir) => {
+    writeFileSync(
+      join(dir, "plastic.config.json"),
+      JSON.stringify({
+        provider: "deepseek",
+        model: "deepseek-flash",
+        roles: {
+          chief: { provider: "openai", model: "gpt-6.2-sol" },
+          verifier: { model: "anthropic/claude-sonnet-5-6" },
+        },
+      }),
+    );
+    assert.throws(
+      () => resolveConnection(makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK })),
+      (err: unknown) => err instanceof UsageError && /roles\.chief/.test(err.message) && /OPENAI_API_KEY/.test(err.message),
+    );
+    const conn = resolveConnection(makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK, OPENAI_API_KEY: OPENAI, ANTHROPIC_API_KEY: ANTHROPIC }));
+    assert.equal(conn.roleModels?.chief?.provider, "openai");
+    assert.equal(conn.roleModels?.chief?.baseUrl, "https://api.openai.com/v1");
+    assert.equal(conn.roleModels?.chief?.apiKey, OPENAI);
+    assert.deepEqual(conn.roleModels?.chief?.prices, { cacheHit: 0.1, cacheMiss: 2, output: 10 });
+    assert.equal(conn.roleModels?.verifier?.provider, "anthropic");
+    assert.equal(conn.roleModels?.verifier?.model, "claude-sonnet-5-6");
+    assert.equal(conn.roleModels?.verifier?.baseUrl, "https://api.anthropic.com/v1");
+    assert.equal(conn.roleModels?.verifier?.apiKey, ANTHROPIC);
+
+    // Main is OpenAI, role switches to DeepSeek without explicit baseUrl.
+    writeFileSync(
+      join(dir, "plastic.config.json"),
+      JSON.stringify({
+        provider: "openai",
+        model: "gpt-6.2-sol",
+        roles: { hunter: { provider: "deepseek", model: "deepseek-flash" } },
+      }),
+    );
+    const reversed = resolveConnection(makeContext(dir, { DEEPSEEK_API_KEY: DEEPSEEK, OPENAI_API_KEY: OPENAI }));
+    assert.equal(reversed.roleModels?.hunter?.provider, "deepseek");
+    assert.equal(reversed.roleModels?.hunter?.baseUrl, undefined);
+    assert.equal(reversed.roleModels?.hunter?.apiKey, DEEPSEEK);
+  });
 });

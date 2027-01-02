@@ -162,10 +162,28 @@ function resolveRoleModels(
   for (const role of ["chief", "mapper", "hunter", "verifier"] as const) {
     const cfg = roles[role];
     if (!cfg) continue;
+    const split = splitModelId(cfg.model);
+    if (split.provider && cfg.provider && split.provider !== cfg.provider) {
+      throw new UsageError(`roles.${role}: model provider ${split.provider} does not match provider ${cfg.provider}.`);
+    }
+    const explicitProvider = cfg.provider ?? split.provider;
+    const explicitModel = split.model ?? cfg.model;
+    const roleDefaults =
+      explicitProvider && explicitProvider !== "openai-compatible"
+        ? withOfficialUrl({ ...cfg, provider: explicitProvider, ...(explicitModel !== undefined && { model: explicitModel }) })
+        : undefined;
     // A role that only changes baseUrl is a custom endpoint unless it names a built-in provider.
-    const roleProvider = cfg.provider ?? (cfg.baseUrl ? undefined : inherited.provider);
-    const roleBaseUrl = cfg.baseUrl ?? inherited.baseUrl;
-    const dest = roleBaseUrl ? parseBaseUrl(roleBaseUrl, `roles.${role}.baseUrl`) : defaultDestination;
+    const roleProvider = explicitProvider ?? (cfg.baseUrl ? undefined : inherited.provider);
+    const roleBaseUrl =
+      explicitProvider === "openai-compatible"
+        ? cfg.baseUrl ?? (inherited.provider === "openai-compatible" ? inherited.baseUrl : undefined)
+        : roleDefaults
+          ? roleDefaults.baseUrl
+          : cfg.baseUrl ?? inherited.baseUrl;
+    if (roleProvider === "openai-compatible" && roleBaseUrl === undefined) {
+      throw new UsageError(`roles.${role}: ${t("openai-compatible requires a base URL. Set --base-url or baseUrl in plastic.config.json.")}`);
+    }
+    const dest = roleBaseUrl !== undefined || roleDefaults ? parseBaseUrl(roleBaseUrl, `roles.${role}.baseUrl`) : defaultDestination;
     const roleEnv = configEnvNames(cfg);
     const lookup = credentialLookup(dest, roleProvider, {
       env: roleEnv.length > 0 ? roleEnv : dest.host === defaultDestination.host ? inherited.envNames : undefined,
@@ -177,8 +195,16 @@ function resolveRoleModels(
     if (!apiKey) {
       throw new UsageError(`roles.${role}: ${missingKeyMessage(dest, lookup)}`);
     }
-    const roleModel = cfg.model;
-    const rolePrices = cfg.prices !== undefined ? parsePrices(cfg.prices, `roles.${role}.prices`) : inherited.prices;
+    const roleModel = roleDefaults ? roleDefaults.model : explicitModel;
+    const defaultPrices = roleDefaults?.prices;
+    const rolePrices =
+      cfg.prices !== undefined
+        ? parsePrices(cfg.prices, `roles.${role}.prices`)
+        : defaultPrices !== undefined
+          ? parsePrices(defaultPrices, `roles.${role}.prices`)
+          : roleDefaults && explicitProvider !== inherited.provider
+            ? undefined
+            : inherited.prices;
     const knownModel = roleModel === undefined || roleModel === "deepseek-flash";
     const knownHost = dest.hostname === "api.deepseek.com" || isLoopback(dest);
     if (!rolePrices && !(knownModel && knownHost)) {
@@ -332,21 +358,21 @@ export type Defaults = z.output<typeof configSchema>;
 
 /** Strip JSONC comments and trailing commas so config files can match OpenCode's JSONC support. */
 export function parseJsonc(text: string): unknown {
-  let out = "";
+  let noComments = "";
   let i = 0;
-  let quote = "";
+  let inString = false;
   while (i < text.length) {
     const c = text[i]!;
-    if (quote) {
-      out += c;
-      if (c === "\\" && i + 1 < text.length) out += text[++i];
-      else if (c === quote) quote = "";
+    if (inString) {
+      noComments += c;
+      if (c === "\\" && i + 1 < text.length) noComments += text[++i];
+      else if (c === '"') inString = false;
       i++;
       continue;
     }
-    if (c === '"' || c === "'") {
-      quote = c;
-      out += c;
+    if (c === '"') {
+      inString = true;
+      noComments += c;
       i++;
       continue;
     }
@@ -356,14 +382,44 @@ export function parseJsonc(text: string): unknown {
     }
     if (c === "/" && text[i + 1] === "*") {
       i += 2;
-      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
-      i += 2;
+      let closed = false;
+      while (i < text.length) {
+        if (text[i] === "*" && text[i + 1] === "/") {
+          i += 2;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) throw new SyntaxError("Unterminated block comment");
       continue;
     }
-    out += c;
+    noComments += c;
     i++;
   }
-  return JSON.parse(out.replace(/,\s*([}\]])/g, "$1"));
+  let out = "";
+  inString = false;
+  for (let j = 0; j < noComments.length; j++) {
+    const c = noComments[j]!;
+    if (inString) {
+      out += c;
+      if (c === "\\" && j + 1 < noComments.length) out += noComments[++j];
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      out += c;
+      continue;
+    }
+    if (c === ",") {
+      let k = j + 1;
+      while (k < noComments.length && /\s/.test(noComments[k]!)) k++;
+      if (noComments[k] === "}" || noComments[k] === "]") continue;
+    }
+    out += c;
+  }
+  return JSON.parse(out);
 }
 
 function configIn(dir: string): string | undefined {

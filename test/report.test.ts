@@ -213,8 +213,9 @@ test("SARIF 2.1.0 を生成できる", () => {
       finding("否定済み", "ruled_out", "low"),
     ],
   });
-  const sarif = JSON.parse(renderSarif(rep)) as { version: string; runs: Array<{ results: Array<{ level: string; properties: { findingId: string } }> }> };
+  const sarif = JSON.parse(renderSarif(rep)) as { version: string; runs: Array<{ tool: { driver: { informationUri: string } }; results: Array<{ level: string; properties: { findingId: string } }> }> };
   assert.equal(sarif.version, "2.1.0");
+  assert.equal(sarif.runs[0]!.tool.driver.informationUri, "https://github.com/allpaqa-labs/Plastic-finder");
   const ids = sarif.runs[0]!.results.map((r) => [r.properties.findingId, r.level]);
   assert.deepEqual(ids, [["確定バグ", "error"], ["未検証", "note"]]);
 });

@@ -20,7 +20,7 @@ Without a run ID, report opens the latest run that has a report.
 verify checks only the candidates that a finished scan left unverified, in order of severity, and adds the results to its report.
 Use --id or --severity to verify specific candidates only.
 
-Options for scan and verify (--out is for scan only; --id and --severity are for verify only):
+Options for scan, resume, and verify (--out is for scan and resume; --id and --severity are for verify only):
   --budget USD          Cost limit in dollars. Default 1
   --parallel N          Number of agents that look for bugs at once (1-16). Default 6.
   --out DIR             Also write the report to this folder (outside the target)
@@ -48,7 +48,7 @@ Config file:
   User config: $XDG_CONFIG_HOME/plastic-finder/plastic.config.json (default ~/.config/plastic-finder/).
   Project config: plastic.config.json or plastic.config.jsonc, walking up from the current folder
   and from a local scan target. Project config overrides user config. JSONC comments are allowed.
-  Keys: provider, baseUrl, model, prices, contextTokens, stream, env, apiKey, headers.
+  Keys: provider, baseUrl, model, prices, contextTokens, stream, env, apiKey, headers, roles.
   Worker effort is chosen with --effort or the start screen, not by config.
   A literal API key cannot be written there. apiKey may be "{env:VAR}" only.
   model may be provider/model. prices is { "cacheHit", "cacheMiss", "output" }.

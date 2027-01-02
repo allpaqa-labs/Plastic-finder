@@ -183,7 +183,7 @@ Example custom endpoint:
 - Saved keys are stored in `$XDG_DATA_HOME/plastic-finder/credentials.json` (default `~/.local/share/plastic-finder/credentials.json`) with `0600` permissions, scoped to the origin they were entered for, and redacted from output. `runs/credentials.json` is not read. Do not put a literal API key in config.
 - Connection precedence: CLI flags (`--provider`, `--model`, `--base-url`) → merged config → provider saved in the UI → default DeepSeek. Project config is not overridden by a provider previously saved in the UI. `--model` and config `model` accept `provider/model`.
 - Key precedence, matching OpenCode: a key saved for that origin → the provider or config environment variable. In CI, set `XDG_DATA_HOME` to an empty directory so a saved developer key cannot override the environment variable.
-- Overriding only `--base-url` or `baseUrl` for a built-in provider keeps that provider's credentials. Custom endpoints use config `env`, then `apiKey` `{env:VAR}`, then a saved origin key. `--base-url` with no config entry uses only a saved origin key.
+- Overriding only `--base-url` or `baseUrl` for a built-in provider keeps that provider's credentials. Custom endpoints use a saved origin key, then config `env`, then `apiKey` `{env:VAR}`. `--base-url` with no config entry uses only a saved origin key.
 - Base URLs are sent as written, except trailing slashes are ignored when comparing endpoints. Plastic Finder does not read `OPENAI_BASE_URL`; OpenCode's OpenAI provider also uses a fixed default and changes the URL only through config `baseURL`.
 
 ---
