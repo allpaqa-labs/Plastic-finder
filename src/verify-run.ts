@@ -37,6 +37,7 @@ import { watchAgents } from "./engine/activity.ts";
 import { type AgentOutcome, type EngineEvent, runAgent } from "./engine/agent.ts";
 import { Budget } from "./engine/budget.ts";
 import type { ModelClient } from "./model/types.ts";
+import { cannotRunCandidate } from "./languages/index.ts";
 import { many, reportLang, rt, t, writingIn } from "./i18n/index.ts";
 import { oneLine } from "./report/text.ts";
 
@@ -183,16 +184,35 @@ async function verify(
     }
     const workerEffort = normalizeWorkerEffort(effortOverride ?? original.workerEffort, DEFAULT_WORKER_EFFORT);
     const state = new VerifyState({ project, judge }, original.overview, model, budget, normalizeScanMode(original.mode), workerEffort, maxTurns);
+    const missingFiles: string[] = [];
+    const skippedUnrunnable: string[] = [];
     for (const finding of findings) {
       const { file } = finding.candidate;
       const current = project.files.find((f) => f.path === file);
-      if (current) state.add(finding, hasChanged(current, hashes));
-      else results.set(finding.candidate.id, open(finding, rt("Not verified: {0} no longer exists in the target.", file)));
+      if (!current) {
+        missingFiles.push(finding.candidate.id);
+        results.set(finding.candidate.id, open(finding, rt("Not verified: {0} no longer exists in the target.", file)));
+        continue;
+      }
+      const unrunnable = cannotRunCandidate(file, project.setup);
+      if (unrunnable) {
+        skippedUnrunnable.push(finding.candidate.id);
+        results.set(finding.candidate.id, {
+          ...finding,
+          openReason: "could_not_run",
+          verdict: { ...finding.verdict, status: "open", reason: unrunnable },
+        });
+        continue;
+      }
+      state.add(finding, hasChanged(current, hashes));
     }
-    if (results.size > 0) {
-      warnings.push(t("{0} cannot be verified because the file no longer exists.", many(results.size, "candidate")));
-      save();
+    if (missingFiles.length > 0) {
+      warnings.push(t("{0} cannot be verified because the file no longer exists.", many(missingFiles.length, "candidate")));
     }
+    if (skippedUnrunnable.length > 0) {
+      warnings.push(t("{0} could not be run here and will be offered again the next time you verify.", many(skippedUnrunnable.length, "candidate")));
+    }
+    if (results.size > 0) save();
     if (state.candidates.length > 0) onEvent({ type: "ready", ids: state.candidates.map((c) => c.candidate.id) });
     warnings.forEach(note);
     if (state.candidates.length > 0) {

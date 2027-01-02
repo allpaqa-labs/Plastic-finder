@@ -73,8 +73,17 @@ export function cannotRunCandidate(path: string, setup: SetupStatus): string | u
     if (setup.failedLanguages?.includes(lang)) {
       return rt("Bugs in {0} code cannot be confirmed, because it could not be prepared.", LANGUAGE[lang].label);
     }
-    return undefined;
   }
+  const normalized = path.replace(/^(\.\/)+/, "");
+  for (const entry of setup.unrunnablePaths ?? []) {
+    if (entry.language && lang !== entry.language) continue;
+    const prefix = entry.prefix.replace(/^(\.\/)+/, "");
+    const clean = prefix.replace(/\/+$/, "");
+    if (clean === "" || normalized === clean || normalized.startsWith(`${clean}/`)) {
+      return entry.reason;
+    }
+  }
+  if (lang) return undefined;
   const other = unsupportedLanguageName(path);
   if (other && setup.languages.length === 0) {
     return rt("Bugs in {0} cannot be confirmed. Only {1} code can be run.", other, LANGUAGES.map((l) => LANGUAGE[l].label).join(", "));

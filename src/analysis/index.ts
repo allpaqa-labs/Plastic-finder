@@ -58,6 +58,9 @@ async function readFiles(
   if (batch.length) await read(batch, BYTES_PER_FILE);
 }
 
+const MAX_IMPORTED_BY_FILES = 10;
+const MAX_TEST_FILES = 5;
+
 /** `history` is an optional field populated only when enabled by the user; currently omitted. */
 export const collectProfile: CollectProfile = async (project, signal) => {
   signal.throwIfAborted();
@@ -68,6 +71,8 @@ export const collectProfile: CollectProfile = async (project, signal) => {
     }]),
   );
   const tested = new Set<string>(); // Files imported by a test file or containing inline tests.
+  const importers = new Map<string, Set<string>>();
+  const testImporters = new Map<string, Set<string>>();
   await readFiles(project.workspace, project.files, signal, (path, text) => {
     const file = metrics.get(path)!;
     const kind = kindOf(path);
@@ -77,15 +82,44 @@ export const collectProfile: CollectProfile = async (project, signal) => {
     if (hasInlineTest(source.code, kind)) tested.add(path);
     for (const target of imports(path, source, kind, paths)) {
       metrics.get(target)!.importedBy++;
-      if (file.isTest) tested.add(target);
+      if (file.isTest) {
+        tested.add(target);
+        let set = testImporters.get(target);
+        if (!set) testImporters.set(target, (set = new Set()));
+        set.add(path);
+      } else {
+        let set = importers.get(target);
+        if (!set) importers.set(target, (set = new Set()));
+        set.add(path);
+      }
     }
   });
 
-  const testStems = new Set([...metrics.values()].filter((f) => f.isTest).map((f) => stem(f.path)));
+  const testFilesByStem = new Map<string, string[]>();
+  for (const f of metrics.values()) {
+    if (!f.isTest) continue;
+    const name = stem(f.path);
+    if (name === null) continue;
+    const list = testFilesByStem.get(name) ?? [];
+    list.push(f.path);
+    testFilesByStem.set(name, list);
+  }
   for (const file of metrics.values()) {
+    const callers = importers.get(file.path);
+    if (callers && callers.size > 0) {
+      file.importedByFiles = [...callers].sort().slice(0, MAX_IMPORTED_BY_FILES);
+    }
     if (file.isTest || kindOf(file.path) === "other") continue;
     const name = stem(file.path);
-    file.hasTest = tested.has(file.path) || (name !== null && testStems.has(name));
+    const stemTests = name !== null ? (testFilesByStem.get(name) ?? []) : [];
+    const directTests = testImporters.get(file.path);
+    file.hasTest = tested.has(file.path) || stemTests.length > 0;
+    const mergedTests: string[] = [];
+    for (const p of [...(directTests ? [...directTests].sort() : []), ...stemTests.toSorted()]) {
+      if (!mergedTests.includes(p)) mergedTests.push(p);
+      if (mergedTests.length >= MAX_TEST_FILES) break;
+    }
+    if (mergedTests.length > 0) file.testFiles = mergedTests;
   }
   return { files: [...metrics.values()] };
 };

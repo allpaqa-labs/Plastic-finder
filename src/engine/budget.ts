@@ -93,16 +93,6 @@ export class Budget {
    * When a pause handler is installed, callers park with their conversation state intact until budget is raised or declined.
    */
   async reserve(maxUsd: number, signal: AbortSignal, options?: ReserveOptions): Promise<(actualUsd: number) => void> {
-    signal.throwIfAborted();
-    if (this.unlimited) {
-      let settled = false;
-      return (actualUsd) => {
-        if (settled) return;
-        settled = true;
-        this.#spent += actualUsd;
-      };
-    }
-
     const capFraction = options?.capFraction ?? 1;
     const holdUsd = options?.expectedUsd !== undefined ? Math.min(maxUsd, options.expectedUsd) : maxUsd;
 
@@ -206,21 +196,22 @@ export class Budget {
     this.#prompting = true;
     const handler = this.#onExhausted;
     const parked = this.#parked!;
+    const clear = () => {
+      this.#pausing = false;
+      this.#prompting = false;
+      this.#parked = undefined;
+    };
     void Promise.resolve()
       .then(() => handler())
       .then(
         (resumed) => {
-          this.#pausing = false;
-          this.#prompting = false;
-          this.#parked = undefined;
+          clear();
           if (!resumed) this.#ended = true;
           parked.resolve(resumed);
           this.#wake();
         },
         (error) => {
-          this.#pausing = false;
-          this.#prompting = false;
-          this.#parked = undefined;
+          clear();
           this.#ended = true;
           parked.reject(error);
           this.#wake();

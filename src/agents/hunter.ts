@@ -189,6 +189,28 @@ function hunterSpec(state: ScanState, unit: UnitState, own: ReadLog, budget: Bud
       return true;
     })
     .slice(0, 15);
+  const unitMetrics = unit.files.map((f) => state.metrics.get(f.path)).filter((m) => m !== undefined);
+  const lintLines: string[] = [];
+  for (const m of unitMetrics) {
+    if (!m.lintSamples?.length) continue;
+    for (const sample of m.lintSamples) {
+      if (lintLines.length >= 30) break;
+      lintLines.push(`- ${showPath(m.path)}: ${clip(sample, 160)}`);
+    }
+    if (lintLines.length >= 30) break;
+  }
+  const relatedLines: string[] = [];
+  for (const m of unitMetrics) {
+    const callers = m.importedByFiles?.slice(0, 5) ?? [];
+    const tests = m.testFiles?.slice(0, 3) ?? [];
+    if (!callers.length && !tests.length) continue;
+    const parts = [
+      ...(callers.length ? [`呼び出し元: ${callers.map(showPath).join(", ")}`] : []),
+      ...(tests.length ? [`テスト: ${tests.map(showPath).join(", ")}`] : []),
+    ];
+    relatedLines.push(`- ${showPath(m.path)} — ${parts.join(" / ")}`);
+    if (relatedLines.length >= 20) break;
+  }
   // Place environment and overview shared by all hunters first to maximize prompt cache hits.
   const task = [
     `# 環境\n${setupNotes(state.deps.project.setup)}\n${runnerNotes(state.deps.project.setup)}`,
@@ -196,6 +218,12 @@ function hunterSpec(state: ScanState, unit: UnitState, own: ReadLog, budget: Bud
     `# 作業単位 ${unit.unit.id}: ${unit.unit.title}`,
     `観点: ${unit.unit.lens}\n割り当ての理由: ${unit.unit.reason}`,
     `# 担当ファイル\n${untrusted(unit.files.map((f) => `${showPath(f.path)} (${f.lines}行)`).join("\n"))}`,
+    ...(lintLines.length > 0
+      ? [`# 静的解析の指摘(起点の参考。誤検知もあり得るのでコードで確認する)\n${untrusted(lintLines.join("\n"))}`]
+      : []),
+    ...(relatedLines.length > 0
+      ? [`# 担当ファイルの関連ファイル(主な呼び出し元・対応テスト)\n${untrusted(relatedLines.join("\n"))}`]
+      : []),
     ...(unit.attempts > 1 || unit.stopped || !unit.received.isEmpty() ? [retrySection(unit)] : []),
     ...(known.length > 0
       ? [`# 登録済みの候補(重ねて登録しない)\n${untrusted(known.slice(0, 40).map(({ candidate: c, finding }) => `${c.id} [${c.severity}${finding ? `, ${finding.withdrawn ? "取り下げ済み" : finding.verdict.status}` : ", 未検証"}] ${showPath(c.file)}:${c.startLine}-${c.endLine} ${clip(c.title, 150)}${finding?.withdrawn ? ` (理由: ${clip(finding.verdict.reason, 300)})` : ""}`).join("\n"))}`]
